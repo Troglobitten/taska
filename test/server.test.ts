@@ -1,31 +1,29 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer, type AddressInfo } from 'node:net';
+import { chmodSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { afterEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { backupFolder, listBackups } from '../server/backups.ts';
 import { openDatabase, databasePath, verify } from '../server/db.ts';
 import { newId } from '../server/store.ts';
-import { tempDir } from './helpers.ts';
+import { freePort, tempDir } from './helpers.ts';
 
 /* The real program, started the way it runs at home. */
 
 const MAIN = fileURLToPath(new URL('../server/main.ts', import.meta.url));
 
-async function freePort(): Promise<number> {
-  const probe = createServer().listen(0, '127.0.0.1');
-  await once(probe, 'listening');
-  const { port } = probe.address() as AddressInfo;
-  probe.close();
-  return port;
-}
+/** Also when a test fails halfway, nothing keeps running. */
+const running = new Set<ChildProcess>();
+let lastOutput = () => '';
+afterEach(async () => { for (const child of running) await kill(child); running.clear(); });
 
 async function run(dir: string, port: number, args: string[] = [], input = '') {
   const child = spawn(process.execPath, [MAIN, ...args], { env: { ...process.env, TASKA_DATA_DIR: dir, PORT: String(port), HOST: '127.0.0.1' }, stdio: ['pipe', 'pipe', 'pipe'] });
+  running.add(child);
   let output = '';
+  lastOutput = () => `${output || 'no output'} (exit code ${child.exitCode})`;
   child.stdout.on('data', (chunk) => { output += chunk; });
   child.stderr.on('data', (chunk) => { output += chunk; });
   child.stdin.end(input);
@@ -42,7 +40,7 @@ async function up(port: number, path = '/healthz') {
     if (response) return response;
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
-  throw new Error('The server did not start.');
+  throw new Error(`The server did not start. ${lastOutput()}`);
 }
 
 const kill = async (child: ChildProcess) => {
@@ -183,5 +181,31 @@ test('a second backup location that does not work is reported at the start', asy
   delete process.env.TASKA_BACKUP_DIR;
   await up(port);
   assert.match(server.output(), /second location failed/);
+  await kill(server.child);
+});
+
+test('when nothing can be written, Taska keeps running and recovers by itself', async () => {
+  using temp = tempDir();
+  const port = await freePort();
+  const first = await run(temp.dir, port);
+  await up(port);
+  await kill(first.child);
+  const path = databasePath(temp.dir);
+  chmodSync(path, 0o444);
+  process.env.TASKA_BACKUP_DIR = join(temp.dir, 'taska.db', 'x');
+  const server = await run(temp.dir, port);
+  delete process.env.TASKA_BACKUP_DIR;
+  await up(port);
+  for (let i = 0; i < 40 && !/could not be checked/.test(server.output()); i++) await new Promise((resolve) => setTimeout(resolve, 50));
+  // An administrator may write anyway, and then there is nothing to report.
+  if (process.getuid?.() !== 0) assert.match(server.output(), /could not be checked/);
+  assert.equal((await fetch(`http://127.0.0.1:${port}/healthz`)).status, 200);
+  assert.equal(server.child.exitCode, null);
+  chmodSync(path, 0o644);
+  if (process.platform !== 'win32') {
+    const gone = once(server.child, 'exit');
+    server.child.kill('SIGTERM');
+    assert.deepEqual(await gone, [0, null]);
+  }
   await kill(server.child);
 });

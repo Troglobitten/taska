@@ -17,7 +17,8 @@
 
   // A thin line above the buttons shows that there is more to scroll to.
   let more = $state(false);
-  const measure = () => { more = dialog.scrollHeight - dialog.scrollTop - dialog.clientHeight > 8; };
+  // The browser may still report a scroll when the window is already gone.
+  const measure = () => { if (dialog) more = dialog.scrollHeight - dialog.scrollTop - dialog.clientHeight > 8; };
   const watchSize = (box: HTMLElement) => {
     const observer = new ResizeObserver(measure);
     observer.observe(box);

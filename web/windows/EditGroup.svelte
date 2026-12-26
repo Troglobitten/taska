@@ -13,7 +13,6 @@
 
   async function save() {
     await taska.change(`/api/groups/${id}`, { name }, () => `${before} is now ${name.trim()}`);
-    taska.close(() => document.querySelector<HTMLElement>(`[data-group="${id}"]`));
   }
   function remove() {
     taska.close();
@@ -21,7 +20,7 @@
   }
 </script>
 
-<Form {save} label="Save">
+<Form {save} saved={() => taska.close(() => document.querySelector<HTMLElement>(`[data-group="${id}"]`))} label="Save">
   {#snippet children(wrong)}
     <Field label="Name" id="name" names={['name']} {wrong}>
       {#snippet children(marks)}<input class="t" id="name" name="name" bind:value={name} {...marks('name')} />{/snippet}

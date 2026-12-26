@@ -22,7 +22,6 @@
   let group = $state(start?.groupId ?? '');
   let newGroup = $state('');
   let notes = $state(start?.notes ?? '');
-  let message = $state<MessageKind>(start?.message ?? 'daily');
   let messageBefore = $state(start?.messageBefore ?? 0);
   let messageTime = $state(start?.messageTime ?? '18:30');
 
@@ -31,6 +30,11 @@
   const full = $derived(fullTime(today, Math.min(999, Math.max(1, Math.trunc(every ?? 1) || 1)), unit));
   let picked = $state<number | null>(start ? Math.max(0, start.left) : null);
   let moved = $state(false);
+
+  // Until you choose something yourself it follows the rhythm: what comes round in less than a week stays out of the daily message.
+  const usual = (round: number): MessageKind => (round < 7 ? 'none' : 'daily');
+  let chosen = $state<MessageKind | null>(null);
+  const message = $derived(chosen ?? (!task || task.message === usual(task.full) ? usual(full) : task.message));
   const left = $derived(Math.min(full, picked ?? full));
 
   const LEADS = [[0, 'When time is up'], [1, '1 day before'], [3, '3 days before'], [7, '1 week before'], [14, '2 weeks before']] as const;
@@ -42,7 +46,7 @@
     if (every === was.every && unit === was.unit) ({ every, unit } = now);
     if (group === (was.groupId ?? '')) group = now.groupId ?? '';
     if (notes === was.notes) notes = now.notes;
-    if (message === was.message && messageBefore === was.messageBefore && messageTime === was.messageTime) ({ message, messageBefore, messageTime } = now);
+    if (messageBefore === was.messageBefore && messageTime === was.messageTime) ({ messageBefore, messageTime } = now);
     task = now;
   }
 
@@ -71,7 +75,6 @@
       await taska.change(`/api/tasks/${id}`, { ...body, notes, message, messageBefore, messageTime, version: task.version, ...(moved && { left }) },
         ({ undo }) => (undo ? `${name.trim()}: saved` : null), () => cardButton(id));
     }
-    taska.close(() => cardButton(id));
   }
   function remove() {
     taska.close();
@@ -80,7 +83,7 @@
   }
 </script>
 
-<Form {save} label={task ? 'Save' : 'Add task'}>
+<Form {save} saved={() => taska.close(() => cardButton(id))} label={task ? 'Save' : 'Add task'}>
   {#snippet children(wrong)}
     <Field label="Name" id="name" names={['name']} {wrong}>
       {#snippet children(marks)}<input class="t" id="name" name="name" bind:value={name} data-first={task ? undefined : true} {...marks('name')} />{/snippet}
@@ -113,7 +116,7 @@
       </Field>
       <Field label="Phone message" id="message" names={['message', 'messageBefore', 'messageTime']} {wrong}>
         {#snippet children(marks)}
-          <select class="t" id="message" name="message" bind:value={message}>
+          <select class="t" id="message" name="message" bind:value={() => message, (value) => { chosen = value; }}>
             <option value="daily">In the daily message</option>
             <option value="own">Its own message</option>
             <option value="none">None</option>

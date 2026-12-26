@@ -258,7 +258,7 @@ export function createApp({ db, config, clock, send, remote, webDir, log = () =>
 
   const noteSecond = (secondError: string | null) => {
     if (secondError) log(`The backup to the second location failed: ${secondError}`);
-    writeSettings(db, { secondBackupError: secondError });
+    if (readSettings(db).secondBackupError !== secondError) writeSettings(db, { secondBackupError: secondError });
   };
   const runBackup = (kind: 'daily' | 'before-import') => {
     const { secondError } = makeBackup(db, config, kind, clock);

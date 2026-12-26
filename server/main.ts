@@ -51,22 +51,29 @@ async function start(config: Config): Promise<void> {
     process.exit(1);
   });
 
-  checkSecondBackup();
-  const everySoOften = async () => {
+  // Whatever goes wrong from here on, such as a full disk, Taska keeps running and keeps trying.
+  let backupProblem = '';
+  const dailyBackup = () => {
     const { timeZone } = readSettings(open);
     const today = dayOf(clock(), timeZone);
-    if (!listBackups(backupFolder(config)).some(({ kind, at }) => kind === 'daily' && dayOf(at, timeZone) === today)) {
-      try {
-        runBackup('daily');
-      } catch (error) {
-        const text = (error as Error).message;
-        if (readSettings(open).backupError !== text) {
-          log(`The backup failed: ${text}`);
-          writeSettings(open, { backupError: text });
-        }
-      }
+    if (listBackups(backupFolder(config)).some(({ kind, at }) => kind === 'daily' && dayOf(at, timeZone) === today)) return;
+    try {
+      runBackup('daily');
+      backupProblem = '';
+    } catch (error) {
+      const text = (error as Error).message;
+      if (text === backupProblem) return;
+      backupProblem = text;
+      log(`The backup failed: ${text}`);
+      writeSettings(open, { backupError: text });
     }
-    await messenger.check();
+  };
+  const everySoOften = async () => {
+    try {
+      dailyBackup();
+    } finally {
+      await messenger.check();
+    }
   };
   let lastProblem = '';
   const tick = () => everySoOften().then(() => { lastProblem = ''; }, (error: Error) => {
@@ -76,6 +83,11 @@ async function start(config: Config): Promise<void> {
   });
   const timer = setInterval(tick, 20_000);
   void tick();
+  try {
+    checkSecondBackup();
+  } catch (error) {
+    log(`The second backup location could not be checked: ${(error as Error).message}`);
+  }
 
   let stopping = false;
   const stop = () => {

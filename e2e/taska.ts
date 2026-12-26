@@ -1,7 +1,6 @@
 import { serve } from '@hono/node-server';
 import { expect, test as base, type Page } from '@playwright/test';
 import { mkdtempSync, rmSync } from 'node:fs';
-import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,6 +11,7 @@ import { Refused } from '../server/errors.ts';
 import type { Message } from '../server/ntfy.ts';
 import { writeSettings } from '../server/settings.ts';
 import { addSamples } from '../scripts/sample.ts';
+import { freePort } from '../test/helpers.ts';
 
 type Options = { samples: boolean; password: boolean };
 type Taska = Awaited<ReturnType<typeof start>>;
@@ -38,8 +38,9 @@ async function start({ samples, password }: Options) {
     send: async (_, message) => { if (ntfy.fails) throw new Refused(400, ntfy.fails); sent.push(message); },
   });
   await taska.runBackup('daily');
-  const server = await new Promise<Server>((resolve) => { const it = serve({ fetch: taska.app.fetch, port: 0, hostname: '127.0.0.1' }, () => resolve(it as Server)); });
-  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const port = await freePort();
+  const server = await new Promise<Server>((resolve) => { const it = serve({ fetch: taska.app.fetch, port, hostname: '127.0.0.1' }, () => resolve(it as Server)); });
+  const url = `http://127.0.0.1:${port}`;
   return {
     ...taska, db, clock, sent, ntfy, url,
     signIn: async (page: Page) => {

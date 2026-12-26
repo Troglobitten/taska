@@ -9,12 +9,11 @@
   let visible = $state(false);
   async function save() {
     await settings.save('/api/settings/password', { current, password });
-    taska.close();
     taska.note('Password changed. Other devices are signed out.');
   }
 </script>
 
-<Form {save} label="Change">
+<Form {save} saved={() => taska.close()} label="Change">
   {#snippet children(wrong)}
     <input class="vh" name="username" value="taska" autocomplete="username" tabindex="-1" aria-hidden="true" readonly />
     <Field label="Current password" id="current" names={['current']} {wrong}>

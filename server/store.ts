@@ -285,13 +285,15 @@ export class Store {
     };
   }
 
+  /** Deleting what is deleted is fine: the answer to the first time may have got lost. The same goes for putting back. */
   deleteTask(id: string): Change {
-    this.#task(id);
-    this.#run('UPDATE tasks SET deleted_at = ? WHERE id = ?', this.#now(), id);
+    if (!this.#get('SELECT 1 FROM tasks WHERE id = ? AND deleted_at IS NOT NULL', id)) this.#task(id);
+    this.#run('UPDATE tasks SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL', this.#now(), id);
     return { taskId: id, undo: () => { this.#run('UPDATE tasks SET deleted_at = NULL WHERE id = ?', id); } };
   }
 
   restoreTask(id: string): Change {
+    if (this.#get('SELECT 1 FROM tasks WHERE id = ? AND deleted_at IS NULL', id)) return { taskId: id, undo: null };
     const { deleted_at: when } = this.#task(id, { trashed: true });
     this.#run('UPDATE tasks SET deleted_at = NULL WHERE id = ?', id);
     return { taskId: id, undo: () => { this.#run('UPDATE tasks SET deleted_at = ? WHERE id = ?', when, id); } };
@@ -332,6 +334,7 @@ export class Store {
   /** The tasks stay, without a group. */
   deleteGroup(id: string): Change {
     const group = this.#get<Group>('SELECT id, name FROM groups WHERE id = ? AND deleted_at IS NULL', id);
+    if (!group && this.#get('SELECT 1 FROM groups WHERE id = ?', id)) return { taskId: null, undo: null };
     if (!group) throw new Refused(404, 'This group was deleted on another device.');
     const tasks = this.#all<{ id: string }>('SELECT id FROM tasks WHERE group_id = ?', id).map((task) => task.id);
     this.#run('UPDATE tasks SET group_id = NULL, version = version + 1 WHERE group_id = ?', id);

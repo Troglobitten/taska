@@ -228,3 +228,123 @@ test('stopping with ntfy asks first, and a wrong server stays in view', async ({
   await dialog(page).getByRole('button', { name: 'Stop', exact: true }).click();
   await expect(dialog(page).getByRole('button', { name: 'Connect your phone' })).toBeVisible();
 });
+
+const slowly = async (page: Page, path: string, time = 900) => page.route(path, async (route) => {
+  if (route.request().method() === 'POST') await new Promise((resolve) => setTimeout(resolve, time));
+  await route.continue();
+});
+
+for (const from of ['add', 'edit']) {
+  test(`signed out while saving (${from}): the sign-in page, not another website`, async ({ page, taska }) => {
+    if (from === 'edit') {
+      await open(page, 'Clean the oven');
+      await dialog(page).getByRole('button', { name: 'Edit' }).click();
+      await dialog(page).getByLabel('Notes').fill('Something');
+    } else await startTyping(page);
+    taska.db.exec('DELETE FROM sessions');
+    await dialog(page).getByRole('button', { name: from === 'edit' ? 'Save' : 'Add task' }).click();
+    await expect(page.getByText('This device was signed out.')).toBeVisible();
+    await page.waitForTimeout(300);
+    expect(page.url()).toBe(`${taska.url}/`);
+    await page.getByLabel('Password').fill('taska demo');
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    await open(page, 'Clean the oven');
+  });
+}
+
+test('a late answer leaves the next window alone', async ({ page, taska }) => {
+  await slowly(page, '**/api/tasks/**');
+  await open(page, 'Clean the oven');
+  await dialog(page).getByRole('button', { name: 'Edit' }).click();
+  await dialog(page).getByLabel('Notes').fill('Saved after all');
+  await dialog(page).getByRole('button', { name: 'Save' }).click();
+  await dialog(page).getByRole('button', { name: 'Close' }).click();
+  await page.getByRole('button', { name: 'Throw away' }).click();
+  await startTyping(page);
+  await expect.poll(() => taska.store.tasks().find(({ name }) => name === 'Clean the oven')?.notes).toBe('Saved after all');
+  await page.waitForTimeout(300);
+  await expect(dialog(page).getByLabel('Name', { exact: true })).toHaveValue('Half a thought');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('alertdialog')).toBeVisible();
+});
+
+test('leaving a window while it saves never leaves Taska', async ({ page, taska }) => {
+  await slowly(page, '**/api/settings/**', 600);
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await dialog(page).getByRole('button', { name: /Trash, export/ }).click();
+  await dialog(page).getByRole('button', { name: /Time zone/ }).click();
+  await dialog(page).getByLabel('Where you live').selectOption('America/New_York');
+  await dialog(page).getByRole('button', { name: 'Save' }).click();
+  await dialog(page).getByRole('button', { name: 'Close' }).click();
+  await page.getByRole('button', { name: 'Throw away' }).click();
+  await page.waitForTimeout(1000);
+  expect(page.url()).toBe(`${taska.url}/`);
+  // Neither does pressing Escape or Close twice without any pause.
+  for (const press of [() => document.querySelector('dialog')!, () => document.querySelector('dialog [aria-label="Close"]')!]) {
+    await open(page, 'Clean the oven');
+    await page.waitForTimeout(350);
+    await page.evaluate((source) => {
+      const target = (0, eval)(`(${source})`)() as HTMLElement;
+      for (let i = 0; i < 3; i++) {
+        target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        if (target.matches('button')) target.click();
+      }
+    }, press.toString());
+    await expect(dialog(page)).toBeHidden();
+    await page.waitForTimeout(200);
+    expect(page.url()).toBe(`${taska.url}/`);
+  }
+});
+
+test('a failed Undo does not hide what was not saved', async ({ page, taska }) => {
+  await card(page, 'Change bed sheets').locator('[data-do]').click();
+  await expect(toast(page)).toContainText('Change bed sheets');
+  await page.route('**/api/undo', async (route) => { await new Promise((resolve) => setTimeout(resolve, 700)); await route.abort(); });
+  await page.route('**/api/tasks/**', (route) => route.abort());
+  await toast(page).getByRole('button', { name: 'Undo' }).click();
+  await card(page, 'Descale the kettle').locator('[data-do]').click();
+  await page.waitForTimeout(1000);
+  await expect(toast(page)).toContainText('Not saved: Descale the kettle.');
+  await page.unrouteAll();
+  await toast(page).getByRole('button', { name: 'Try again' }).click();
+  await expect(text(page, 'Descale the kettle')).toHaveText('9 weeks left');
+  // And after that, both can still be undone.
+  for (const name of ['Descale the kettle', 'Change bed sheets']) {
+    await expect(toast(page)).toContainText(name);
+    await page.waitForTimeout(450);
+    await toast(page).getByRole('button', { name: 'Undo' }).click();
+  }
+  await expect(toast(page)).toBeHidden();
+  expect(taska.store.tasks().filter(({ doneToday }) => doneToday)).toHaveLength(0);
+});
+
+test('the Back button still works after a reload', async ({ page, taska }) => {
+  await open(page, 'Clean the oven');
+  await dialog(page).getByRole('button', { name: 'Edit' }).click();
+  await page.reload();
+  await expect(card(page, 'Clean the oven')).toBeVisible();
+  await page.goBack();
+  await open(page, 'Clean the oven');
+  await page.goBack();
+  await expect(dialog(page)).toBeHidden();
+  expect(page.url()).toBe(`${taska.url}/`);
+});
+
+test('the phone message follows the rhythm until you choose one', async ({ page, taska }) => {
+  const find = () => taska.store.tasks().find(({ name }) => name === 'Clean the oven')!;
+  const edit = async () => { await open(page, 'Clean the oven'); await dialog(page).getByRole('button', { name: 'Edit' }).click(); };
+  await edit();
+  const message = dialog(page).getByLabel('Phone message');
+  await expect(message).toHaveValue('daily');
+  await dialog(page).getByLabel('Unit').selectOption('days');
+  await expect(message).toHaveValue('none');
+  await dialog(page).getByRole('button', { name: 'Save' }).click();
+  await expect(dialog(page)).toBeHidden();
+  expect(find()).toMatchObject({ unit: 'd', message: 'none' });
+  await edit();
+  await message.selectOption('daily');
+  await dialog(page).getByLabel('Every').fill('2');
+  await dialog(page).getByRole('button', { name: 'Save' }).click();
+  await expect(dialog(page)).toBeHidden();
+  expect(find()).toMatchObject({ every: 2, message: 'daily' });
+});

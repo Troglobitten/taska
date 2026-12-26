@@ -28,7 +28,6 @@
     if (!file) throw new Failure('refused', 'Pick a file first.');
     await taska.change('/api/import', file, () => null);
     settings.page = null;
-    taska.close();
     taska.note('Imported. The backup from just before is kept.');
   }
 </script>
@@ -39,7 +38,7 @@
   {#if wrong}<p class="err" role="alert">{wrong}</p>{/if}
 </div>
 {#if file}
-  <Form {save} label="Replace everything" busyLabel="Importing…">
+  <Form {save} saved={() => taska.close()} label="Replace everything" busyLabel="Importing…">
     {#snippet children()}
       <p {@attach takeFocus}>This file{date} has {plural(file?.tasks?.length ?? 0, 'task')}. It replaces everything you have now ({plural((taska.home?.tasks.length ?? 0) + (taska.home?.trash ?? 0), 'task')}). Taska makes a backup first.</p>
     {/snippet}

@@ -69,7 +69,7 @@
         <button class="item" onclick={() => taska.next({ kind: 'connection' })}><span>Connection to ntfy</span><em>{connection.error ? 'Not working' : 'Working'}</em><Icon name="next" size={18} /></button>
       </div>
     {/key}
-    {#if messages.daily}<p class="help">Tasks that come round within a week are left out, unless you choose a message when you edit them.</p>{/if}
+    {#if messages.daily}<p class="help">Tasks that come round in less than a week are left out, unless you choose a message when you edit them.</p>{/if}
     {#if wrong}<p class="err" role="alert">{wrong}</p>{/if}
   {/if}
 {/snippet}

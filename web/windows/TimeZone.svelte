@@ -14,14 +14,12 @@
   async function save() {
     await settings.save('/api/settings/time-zone', { timeZone });
     await taska.refresh();
-    taska.typed = false;
-    taska.back();
   }
 </script>
 
 <Loading {load}>
   {#snippet children(zones)}
-    <Form {save} label="Save">
+    <Form {save} saved={taska.back} label="Save">
       {#snippet children(wrong)}
         <Field label="Where you live" id="zone" names={['timeZone']} {wrong}>
           {#snippet children(marks)}<select class="t" id="zone" name="timeZone" bind:value={timeZone} {...marks('timeZone')}>{#each zones as zone (zone)}<option value={zone}>{zone.replaceAll('_', ' ')}</option>{/each}</select>{/snippet}

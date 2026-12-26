@@ -4,12 +4,14 @@
 </script>
 
 <script lang="ts">
-  import { tick, type Snippet } from 'svelte';
+  import { onDestroy, tick, type Snippet } from 'svelte';
   import { Failure } from './api.ts';
   import { taska } from './taska.svelte.ts';
 
-  let { save, label, busyLabel = label, children, aside, wide = false }: {
+  let { save, saved, label, busyLabel = label, children, aside, wide = false }: {
     save: () => Promise<unknown>;
+    /** Closes the window, usually. Not called when you already left it before the answer came. */
+    saved?: () => void;
     label: string;
     busyLabel?: string;
     children: Snippet<[Wrong]>;
@@ -21,6 +23,8 @@
   let wrong = $state<Wrong>(null);
   let busy = $state(false);
   let form: HTMLFormElement;
+  let here = true;
+  onDestroy(() => { here = false; });
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
@@ -29,7 +33,9 @@
     wrong = null;
     try {
       await save();
+      if (!here) return;
       taska.typed = false;
+      saved?.();
     } catch (error) {
       if (!(error instanceof Failure)) throw error;
       if (taska.signedOut(error)) return;

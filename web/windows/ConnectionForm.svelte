@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import type { SettingsPage } from '../../shared/api.ts';
   import Field from '../lib/Field.svelte';
   import Form from '../lib/Form.svelte';
@@ -21,6 +21,8 @@
   let arrived = $state<boolean | null>(null);
   let copied = $state(false);
   let wrong = $state('');
+  let here = true;
+  onDestroy(() => { here = false; });
 
   const publicServer = $derived(/^(https?:\/\/)?ntfy\.sh\/?$/i.test(server.trim()));
   const sameServer = $derived(server.trim().replace(/\/$/, '') === connection?.server);
@@ -34,6 +36,9 @@
       if (['server', 'token', 'clickUrl'].includes((error as Failure).field ?? '')) more = true;
       throw error;
     }
+    if (!here) return;
+    // The question takes the place of the form, so there is nothing left to lose.
+    taska.typed = false;
     token = '';
     sent = true;
     arrived = null;
@@ -55,8 +60,9 @@
     wrong = '';
     try {
       await settings.save('/api/settings/connection/remove');
-      taska.typed = false;
       void taska.refresh();
+      if (!here) return;
+      taska.typed = false;
       taska.back();
     } catch (error) {
       if (!taska.signedOut(error)) wrong = (error as Error).message;

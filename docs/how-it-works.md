@@ -25,8 +25,8 @@ All of this is in one small file, [shared/time.ts](../shared/time.ts).
 - Nothing to mention means no message.
 - A message is written at the moment it is sent, so something you just finished isn't in it.
 - "Each task once" means until ntfy has accepted a message about it, once every round.
-- If ntfy can't be reached, the daily message is tried again later that day, and up to six hours later around midnight. Otherwise the next one covers it. After a week offline you get one message, not seven.
-- Tasks that come round within a week are not in the daily message, unless you choose that when you edit them.
+- If ntfy can't be reached, the daily message is tried again later that day. One that was planned late in the evening can still come up to six hours after its time. Otherwise the next one covers it. After a week offline you get one message, not seven.
+- Tasks that come round in less than a week are not in the daily message, unless you choose that when you edit them.
 - A message of its own for a task is tried for an hour, then again at the same time the next day.
 - Changing a setting or a task never sends a message right away.
 - If it keeps failing, Taska tells you above the cards.

@@ -178,6 +178,19 @@ test('undoing something new keeps what someone else did with it', async () => {
   assert.equal((await taska.task('A')).notes, 'Theirs');
 });
 
+test('deleting and putting back again, after a lost answer, is not an error', async () => {
+  using taska = await startTaska();
+  const { id } = await taska.add('A', 1, 'w', 1, { newGroup: 'Kitchen' });
+  const group = (await taska.phone.get('/api/home')).body.groups[0].id;
+  await taska.phone.post(`/api/tasks/${id}/delete`);
+  const again = await taska.phone.post(`/api/tasks/${id}/delete`);
+  assert.equal(again.body.home.trash, 1);
+  assert.equal(find(await undo(taska, again.body), 'A').id, id);
+  assert.equal((await taska.phone.post(`/api/tasks/${id}/restore`)).status, 200);
+  for (let i = 0; i < 2; i++) assert.equal((await taska.phone.post(`/api/groups/${group}/delete`)).status, 200);
+  assert.equal((await taska.phone.post('/api/tasks/never-existed/delete')).status, 404);
+});
+
 test('undo never undoes the work of someone else', async () => {
   using taska = await startTaska();
   const task = await taska.add('A');

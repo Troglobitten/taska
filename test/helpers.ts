@@ -1,4 +1,6 @@
+import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -12,6 +14,18 @@ import { newId } from '../server/store.ts';
 import type { Changed, Home, Task } from '../shared/api.ts';
 
 export const ZONE = 'Europe/Berlin';
+
+/** Browsers and fetch refuse a few ports, such as 6000. All of those are below 10081. */
+export async function freePort(): Promise<number> {
+  for (;;) {
+    const probe = createServer().listen(0, '127.0.0.1');
+    await once(probe, 'listening');
+    const { port } = probe.address() as AddressInfo;
+    probe.close();
+    await once(probe, 'close');
+    if (port > 10_080) return port;
+  }
+}
 
 export function fakeClock(start: string) {
   let now = Temporal.PlainDateTime.from(start).toZonedDateTime(ZONE).toInstant();

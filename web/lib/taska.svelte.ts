@@ -50,7 +50,9 @@ class Taska {
   #failed: Failed[] = [];
   #undoing = false;
   #lastUndo = -Infinity;
-  #goingBack = false;
+  /** The steps back that the browser still has to make. */
+  #travels: number[] = [];
+  #travelTimer = 0;
   /** What to open once the browser has gone back. */
   #waiting: Win[] | null = null;
   #toastTimer = 0;
@@ -105,6 +107,7 @@ class Taska {
 
   signedOut(error: unknown): boolean {
     if (!(error instanceof Failure) || error.kind !== 'signed-out') return false;
+    if (this.stage === 'sign-in') return true;
     this.#leaveWindows();
     this.#failed = [];
     this.hush();
@@ -120,7 +123,6 @@ class Taska {
   async change(path: string, body: unknown, say: (changed: Changed) => string | null, focus?: (changed: Changed) => HTMLElement | null | undefined): Promise<Changed> {
     try {
       const changed = await post<Changed>(path, body);
-      this.typed = false;
       await glide(() => this.#show(changed.home), () => focus?.(changed));
       const text = say(changed);
       if (text && changed.undo) {
@@ -265,7 +267,8 @@ class Taska {
       if (this.signedOut(error)) return;
       if ((error as Failure).kind === 'offline') {
         this.#steps.push(step);
-        this.#showToast({ text: `Not undone: ${step.text}. There is no connection with Taska.`, action: { label: 'Try again', run: () => this.undo() } });
+        if (this.#failed.length) this.#offerRetry();
+        else this.#showToast({ text: `Not undone: ${step.text}. There is no connection with Taska.`, action: { label: 'Try again', run: () => this.undo() } });
       } else this.note((error as Error).message);
     } finally {
       this.#undoing = false;
@@ -312,7 +315,7 @@ class Taska {
   open(...windows: Win[]): void {
     const [first] = windows;
     if (first?.kind === 'task' && this.held.has(first.id)) return;
-    if (this.#goingBack) {
+    if (this.#travels.length) {
       this.#waiting = windows;
       return;
     }
@@ -321,12 +324,16 @@ class Taska {
     for (const win of windows) this.next(win);
   }
   next = (win: Win): void => {
+    if (this.#travels.length) return;
     history.pushState({ depth: this.windows.length + 1 }, '');
     this.windows = [...this.windows, win];
   };
 
   /** One window back. What you typed isn't thrown away without asking. */
-  back = (): void => this.#leave(() => history.back());
+  back = (): void => this.#leave(() => {
+    // Not while the browser is still on its way: one step too many would leave Taska.
+    if (this.windows.length && !this.#travels.length) this.#travel(1);
+  });
   /** Closes all of them. */
   dismiss = (): void => this.#leave(() => this.close());
 
@@ -335,35 +342,45 @@ class Taska {
     else go();
   }
 
+  /** The browser answers a moment later, with `travelled`. */
+  #travel(steps: number): void {
+    this.#travels.push(steps);
+    history.go(-steps);
+    // In case it never answers.
+    clearTimeout(this.#travelTimer);
+    this.#travelTimer = window.setTimeout(() => { this.#travels = []; this.#openWaiting(); }, 1000);
+  }
+  #openWaiting(): boolean {
+    const windows = this.#waiting;
+    this.#waiting = null;
+    if (windows) this.open(...windows);
+    return windows !== null;
+  }
+
   #leaveWindows(): void {
     this.typed = false;
     this.leaving = null;
     this.windows = [];
-    const depth = history.state?.depth ?? 0;
-    if (!depth) return;
-    this.#goingBack = true;
-    history.go(-depth);
-    // In case the browser never answers.
-    setTimeout(() => this.#arrived(), 500);
-  }
-  #arrived(): void {
-    if (!this.#goingBack) return;
-    this.#goingBack = false;
-    const windows = this.#waiting;
-    this.#waiting = null;
-    if (windows) this.open(...windows);
+    // Where the browser will be when everything that was asked before has happened.
+    const depth = this.#travels.reduce((left, steps) => left - steps, history.state?.depth ?? 0);
+    if (depth > 0) this.#travel(depth);
   }
 
-  /** The browser went back or forward. */
+  /** The browser went back or forward, because we asked for it or because you pressed its button. */
   travelled(): void {
-    if (this.#goingBack) return this.#arrived();
+    const ours = this.#travels.shift() !== undefined;
+    if (this.#travels.length) return;
+    clearTimeout(this.#travelTimer);
+    if (this.#openWaiting()) return;
     const depth = history.state?.depth ?? 0;
     const steps = this.windows.length - depth;
-    if (steps <= 0) return;
-    if (this.typed) {
+    if (steps <= 0) {
+      // An old step from before a reload, or one you went forward to.
+      if (!this.windows.length && depth) history.replaceState(null, '');
+    } else if (this.typed && !ours) {
       // Stay where you are, and ask first.
-      history.go(steps);
-      this.#leave(() => history.go(-steps));
+      this.#travel(-steps);
+      this.#leave(() => this.#travel(steps));
     } else if (depth) this.windows = this.windows.slice(0, depth);
     else this.close();
   }

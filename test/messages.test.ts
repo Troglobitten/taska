@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import { readConnection, send, suggestTopic } from '../server/ntfy.ts';
 import { readSettings, writeSettings } from '../server/settings.ts';
-import { editOf, startTaska } from './helpers.ts';
+import { editOf, freePort, startTaska } from './helpers.ts';
 
 const connection = { server: 'https://ntfy.example.com', topic: 'x', token: '', clickUrl: '' };
 
@@ -224,8 +223,9 @@ async function server(answer: (body: string, headers: Record<string, unknown>) =
     const [status, text, headers] = answer(body, request.headers);
     response.writeHead(status, headers).end(text);
   });
-  await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve));
-  const url = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
+  const port = await freePort();
+  await new Promise<void>((resolve) => http.listen(port, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${port}`;
   return { url, seen, [Symbol.dispose]: () => { http.close(); http.closeAllConnections(); } };
 }
 
