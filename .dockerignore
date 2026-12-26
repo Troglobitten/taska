@@ -1,0 +1,11 @@
+# Only what the image needs. Anything new has to be added here on purpose.
+*
+!package.json
+!package-lock.json
+!LICENSE
+!vite.config.ts
+!svelte.config.js
+!tsconfig.json
+!server
+!shared
+!web

@@ -1,0 +1,27 @@
+services:
+  taska:
+    image: ghcr.io/troglobitten/taska:1
+    container_name: taska
+    restart: unless-stopped
+    ports:
+      - "8275:8275"
+    volumes:
+      # Everything Taska keeps, backups included. Use a folder on a local disk, not a network share.
+      - taska-data:/data
+      # A second place for the backups, preferably on another disk.
+      # - /path/on/another/disk:/backups
+    # environment:
+      # Only with your own HTTPS proxy: the one address everybody uses.
+      # TASKA_BASE_URL: https://taska.example.com
+      # Only if you mounted /backups above.
+      # TASKA_BACKUP_DIR: /backups
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  taska-data:

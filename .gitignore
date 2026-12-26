@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.dev-data/
+test-results/
+playwright-report/
+.claude/
+.env*
+
+# Never your own data
+*.db
+*.db-journal
+*.lock
+!test/fixtures/v*.db
+taska-*.json
