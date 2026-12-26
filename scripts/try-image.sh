@@ -67,7 +67,7 @@ compose() { docker compose --project-directory "$folder" -f "$folder/compose.yam
 trap 'compose down -v >/dev/null 2>&1 || true; docker rm -f "$name" >/dev/null 2>&1 || true; docker volume rm -f "$volume" >/dev/null 2>&1 || true' EXIT
 compose create
 compose cp "$folder/moved/." taska:/data
-compose run --rm --user root --cap-add CHOWN --entrypoint chown taska -R node:node /data
+compose run --rm --user root --cap-add CHOWN --cap-add DAC_OVERRIDE --entrypoint chown taska -R node:node /data
 compose up -d
 wait_for 200
 call -d '{"password":"battery staple"}' http://127.0.0.1:8275/api/sign-in >/dev/null

@@ -96,7 +96,7 @@ Stop Taska. The Backups window in Settings showed the data folder: it is the fol
 ```sh
 docker compose create
 docker compose cp /path/to/your/data/. taska:/data
-docker compose run --rm --user root --cap-add CHOWN --entrypoint chown taska -R node:node /data
+docker compose run --rm --user root --cap-add CHOWN --cap-add DAC_OVERRIDE --entrypoint chown taska -R node:node /data
 docker compose up -d
 ```
 
