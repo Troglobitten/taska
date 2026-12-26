@@ -72,14 +72,15 @@ export class Store {
   /** A group without tasks has nothing to show, so it isn't listed. Typing its name brings it back. */
   groups(): Group[] {
     return this.#all<Group>(`SELECT id, name FROM groups WHERE deleted_at IS NULL
-      AND EXISTS (SELECT 1 FROM tasks WHERE group_id = groups.id AND tasks.deleted_at IS NULL) ORDER BY name COLLATE NOCASE`);
+      AND EXISTS (SELECT 1 FROM tasks WHERE group_id = groups.id AND tasks.deleted_at IS NULL)`)
+      .sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true, sensitivity: 'base' }));
   }
 
   history(id: string): HistoryDay[] {
     this.#task(id);
     const today = this.today();
     return this.#all<{ day: number }>('SELECT DISTINCT day FROM completions WHERE task_id = ? AND undone_at IS NULL ORDER BY day DESC', id)
-      .map(({ day }) => ({ day: toIso(day), ago: today - day }));
+      .map(({ day }) => ({ day: toIso(day), ago: Math.max(0, today - day) }));
   }
 
   trash(): TrashedTask[] {
@@ -127,8 +128,12 @@ export class Store {
   addTask(input: unknown): Change {
     const body = asBody(input);
     const id = readId(body, 'id');
-    // The same request again, because the first answer got lost on the way.
-    if (this.#get('SELECT 1 FROM tasks WHERE id = ?', id)) return { taskId: id, undo: null };
+    // The same window again, because the first answer got lost on the way. You may have changed something since.
+    const earlier = this.#get<Row>(`${TASK} WHERE id = ?`, id);
+    if (earlier) {
+      if (this.#used(earlier)) throw new Refused(409, 'This task was already added. Close this window to see it.');
+      this.#run('DELETE FROM tasks WHERE id = ?', id);
+    }
     if (this.#get<{ n: number }>('SELECT count(*) AS n FROM tasks')!.n >= MAX_TASKS) throw new Refused(409, `Taska holds up to ${MAX_TASKS} tasks. Empty the trash to make room.`);
 
     const today = this.today();
@@ -142,13 +147,18 @@ export class Store {
     return {
       taskId: id,
       undo: () => {
-        const used = this.#get('SELECT 1 FROM completions WHERE task_id = ?1 UNION SELECT 1 FROM pauses WHERE task_id = ?1 UNION SELECT 1 FROM mentions WHERE task_id = ?1', id);
-        if (used) this.#run('UPDATE tasks SET deleted_at = ? WHERE id = ?', this.#now(), id);
+        const task = this.#get<Row>(`${TASK} WHERE id = ?`, id);
+        if (!task || task.deleted_at !== null) return;
+        // What someone else already worked with goes to the trash, where it can come back from.
+        if (this.#used(task)) this.#run('UPDATE tasks SET deleted_at = ? WHERE id = ?', this.#now(), id);
         else this.#run('DELETE FROM tasks WHERE id = ?', id);
         group.undo();
       },
     };
   }
+
+  #used = ({ id, version, deleted_at }: Row) => version > 1 || deleted_at !== null
+    || this.#get('SELECT 1 FROM completions WHERE task_id = ?1 UNION SELECT 1 FROM pauses WHERE task_id = ?1 UNION SELECT 1 FROM mentions WHERE task_id = ?1', id) !== undefined;
 
   editTask(id: string, input: unknown): Change {
     const body = asBody(input);
@@ -175,7 +185,7 @@ export class Store {
     const old = fields(before);
     if (same(values, old)) return { taskId: id, undo: null };
     // Checked last: saving again after a lost answer finds its own change, and that is fine.
-    if (seen !== before.version) throw new Refused(409, 'Someone changed this task while you were editing it. Nothing was saved. Close this window to see their change.');
+    if (seen !== before.version) throw new Refused(409, 'Someone changed this task in the meantime. Their change is filled in now, except where you changed something yourself. Take a look, then save again.');
 
     const save = (to: SQLInputValue[]) => this.#run(`UPDATE tasks SET name = ?, notes = ?, group_id = ?, every = ?, unit = ?, first_due = ?,
       message = ?, message_before = ?, message_time = ?, changed_at = ?, version = version + 1 WHERE id = ?`, ...to, this.#now(), id);
@@ -310,7 +320,13 @@ export class Store {
       this.#run('UPDATE groups SET name = ? WHERE id = ? AND deleted_at IS NULL', to, id);
     };
     rename(name);
-    return { taskId: null, undo: () => rename(before.name) };
+    return {
+      taskId: null,
+      undo: () => {
+        if (this.#get<Group>('SELECT name FROM groups WHERE id = ?', id)?.name !== name) throw new Refused(409, 'This group was changed again since then, so that can no longer be undone.');
+        rename(before.name);
+      },
+    };
   }
 
   /** The tasks stay, without a group. */

@@ -10,16 +10,18 @@
   let { win }: { win: { id: string } } = $props();
   // Fixed, because it is still needed after this window has closed.
   const id = untrack(() => win.id);
+  const task = untrack(() => taska.task(id));
 
   function remove(day: string) {
     taska.close();
-    void taska.attempt(() => taska.change(`/api/tasks/${id}/history/remove`, { day }, ({ home }) => {
-      const task = home.tasks.find((entry) => entry.id === id);
-      return task ? `${task.name}: ${task.state === 'paused' ? 'entry removed' : leftText(task.left).toLowerCase()}` : null;
+    void taska.attempt(task?.name ?? 'The history', () => taska.change(`/api/tasks/${id}/history/remove`, { day }, ({ home }) => {
+      const now = home.tasks.find((entry) => entry.id === id);
+      return now ? `${now.name}: ${now.state === 'paused' ? 'entry removed' : leftText(now.left).toLowerCase()}` : null;
     }, () => cardButton(id)));
   }
 </script>
 
+<p class="help">{task?.name}</p>
 <Loading load={() => get<HistoryDay[]>(`/api/tasks/${id}/history`)}>
   {#snippet children(days)}
     <ul class="items">

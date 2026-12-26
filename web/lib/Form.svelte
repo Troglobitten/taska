@@ -29,6 +29,7 @@
     wrong = null;
     try {
       await save();
+      taska.typed = false;
     } catch (error) {
       if (!(error instanceof Failure)) throw error;
       if (taska.signedOut(error)) return;
@@ -42,16 +43,23 @@
     }
   }
 
-  // A message about a field stands next to it. Without such a field it stands at the bottom.
+  // What you typed is asked about before a window throws it away.
+  function typing({ target }: Event) {
+    if (form.closest('dialog') && (target as HTMLInputElement).type !== 'file') taska.typed = true;
+  }
+
   let shown = $state(true);
+  // A message about a field stands next to it. Without such a field it stands at the bottom.
   $effect(() => { shown = !!wrong && !(wrong.field && form.querySelector(`[name="${wrong.field}"]`)); });
 </script>
 
-<form class="box flat" bind:this={form} onsubmit={submit} novalidate autocomplete="off">
+<form class="box flat" bind:this={form} onsubmit={submit} oninput={typing} novalidate autocomplete="off">
   {@render children(wrong)}
-  {#if wrong && shown}<p class="err" role="alert">{wrong.text}</p>{/if}
-  <div class={wide ? '' : 'foot'}>
-    {@render aside?.()}
-    <button class={['btn go', wide && 'wide']} aria-disabled={busy}>{busy ? busyLabel : label}</button>
+  <div class="last">
+    {#if wrong && shown}<p class="err" role="alert">{wrong.text}</p>{/if}
+    <div class={wide ? '' : 'foot'}>
+      {@render aside?.()}
+      <button class={['btn go', wide && 'wide']} aria-disabled={busy}>{busy ? busyLabel : label}</button>
+    </div>
   </div>
 </form>

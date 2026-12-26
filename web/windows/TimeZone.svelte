@@ -14,6 +14,7 @@
   async function save() {
     await settings.save('/api/settings/time-zone', { timeZone });
     await taska.refresh();
+    taska.typed = false;
     taska.back();
   }
 </script>

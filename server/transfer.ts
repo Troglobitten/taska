@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { fullTime, toDay, toIso } from '../shared/time.ts';
-import { isTimeZone, type Clock } from './clock.ts';
+import { dayOf, isTimeZone, type Clock } from './clock.ts';
 import { transaction } from './db.ts';
 import { asBody, readChoice, readId, readLine, readNumber, readText, readTime, Refused } from './errors.ts';
 import { readMessageSettings } from './ntfy.ts';
@@ -63,7 +63,7 @@ const readInstant = (value: unknown): string | null => {
 };
 
 /** Checks the whole file before anything is touched. */
-export function readFile(input: unknown, today: number) {
+export function readFile(input: unknown, clock: Clock) {
   let file = asBody(input);
   if (file.format !== 'taska') throw new Refused(400, 'This is not a file exported by Taska.');
   let version = readNumber(file, 'formatVersion', 1, 1_000_000, 'This is not a file exported by Taska.');
@@ -72,6 +72,9 @@ export function readFile(input: unknown, today: number) {
 
   const general = asBody(file.settings);
   if (!isTimeZone(general.timeZone)) throw new Refused(400, 'The file has an unknown time zone.');
+  const today = dayOf(clock(), general.timeZone);
+  // After travelling west, what you did "today" can be one or two days ahead of the calendar here.
+  const latest = today + 2;
   const settings: Partial<Settings> = { timeZone: general.timeZone, ...readMessageSettings(general) };
 
   const groupIds = new Set<string>();
@@ -101,11 +104,11 @@ export function readFile(input: unknown, today: number) {
       const messageBefore = readNumber(body, 'messageBefore', 0, 366);
       if (message === 'own' && messageBefore >= fullTime(today, every, unit)) throw new Refused(400, 'Its message comes before the round starts.');
       const done = [...new Set(list(body.done, 20_000).map(readDay))];
-      if (done.some((day) => day > today)) throw new Refused(400, 'It was done on a day in the future. Check the time zone.');
+      if (done.some((day) => day > latest)) throw new Refused(400, 'It was done on a day in the future. Check the time zone.');
       const pauses = list(body.pauses, 5000).map((entry) => {
         const { from, to } = asBody(entry);
         const pause = { from: readDay(from), to: to === null ? null : readDay(to) };
-        if (pause.from > today || (pause.to !== null && (pause.to < pause.from || pause.to > today))) throw new Refused(400, 'A pause is not right.');
+        if (pause.from > latest || (pause.to !== null && (pause.to < pause.from || pause.to > latest))) throw new Refused(400, 'A pause is not right.');
         return pause;
       }).sort((a, b) => a.from - b.from || (a.to ?? Infinity) - (b.to ?? Infinity));
       // Days in two pauses would count twice.

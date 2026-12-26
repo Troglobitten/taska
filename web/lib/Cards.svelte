@@ -43,11 +43,11 @@
     {#each sections as { group, tasks } (group?.id ?? '')}
       <section class={taska.rows ? 'part' : 'panel'} aria-label={group?.name ?? 'No group'}>
         {#if group}
-          <button class="gname" data-group={group.id} aria-label="{group.name}, change group" onclick={() => taska.open({ kind: 'group', id: group.id })}>
+          <h2><button class="gname" data-group={group.id} aria-label="{group.name}, edit group" onclick={() => taska.open({ kind: 'group', id: group.id })}>
             {group.name}<Icon name="pen" size={15} />
-          </button>
+          </button></h2>
         {:else}
-          <p class="gname">No group</p>
+          <h2 class="gname">No group</h2>
         {/if}
         {@render grid(tasks, false)}
       </section>

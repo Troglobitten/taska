@@ -29,7 +29,7 @@ test('adding with a rhythm, a new group and the time that is left', async ({ pag
   await form.getByRole('button', { name: 'Add task' }).click();
   await expect(card(page, 'Bleed the radiators').locator('.open span')).toHaveText('10 days left');
   await page.getByRole('button', { name: 'By group' }).click();
-  await expect(page.getByRole('button', { name: 'Heating, change group' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Heating, edit group' })).toBeVisible();
 });
 
 test('says what is missing, next to the field, and keeps what you typed', async ({ page }) => {
@@ -42,6 +42,11 @@ test('says what is missing, next to the field, and keeps what you typed', async 
   await form.getByLabel('Every').fill('');
   await form.getByRole('button', { name: 'Add task' }).click();
   await expect(form.getByRole('alert')).toHaveText('Use a whole number from 1 to 999.');
+  await form.getByLabel('Name', { exact: true }).fill('x'.repeat(81));
+  await form.getByLabel('Every').fill('1');
+  await form.getByRole('button', { name: 'Add task' }).click();
+  await expect(form.getByRole('alert')).toHaveText('Keep the name to 80 characters.');
+  await form.getByLabel('Name', { exact: true }).fill('Something');
   // A click beside the window doesn't throw it away.
   await page.mouse.click(5, 5);
   await expect(form.getByLabel('Name', { exact: true })).toHaveValue('Something');
@@ -72,12 +77,17 @@ test('two people editing the same task: nothing is overwritten', async ({ page, 
   await open(page, 'Clean the oven');
   await dialog(page).getByRole('button', { name: 'Edit' }).click();
   const task = taska.store.tasks().find(({ name }) => name === 'Clean the oven')!;
-  taska.store.change(() => taska.store.editTask(task.id, { ...task, notes: 'From the other phone' }));
+  taska.store.change(() => taska.store.editTask(task.id, { ...task, name: 'Clean the big oven', notes: 'From the other phone' }));
   await dialog(page).getByLabel('Notes').fill('Mine');
   await dialog(page).getByRole('button', { name: 'Save' }).click();
-  await expect(dialog(page).getByRole('alert')).toContainText('Someone changed this task');
+  await expect(dialog(page).getByRole('alert')).toContainText('Someone changed this task in the meantime.');
   await expect(dialog(page).getByLabel('Notes')).toHaveValue('Mine');
+  // What you didn't touch yourself now shows what the other one made of it.
+  await expect(dialog(page).getByLabel('Name', { exact: true })).toHaveValue('Clean the big oven');
   expect(taska.store.tasks().find(({ id }) => id === task.id)?.notes).toBe('From the other phone');
+  await dialog(page).getByRole('button', { name: 'Save' }).click();
+  await expect(dialog(page)).toBeHidden();
+  expect(taska.store.tasks().find(({ id }) => id === task.id)).toMatchObject({ name: 'Clean the big oven', notes: 'Mine' });
 });
 
 test('a message of its own', async ({ page, taska }) => {
@@ -125,11 +135,11 @@ test('emptying the trash asks first', async ({ page, taska }) => {
 
 test('renaming and deleting a group', async ({ page }) => {
   await page.getByRole('button', { name: 'By group' }).click();
-  await page.getByRole('button', { name: 'Car, change group' }).click();
+  await page.getByRole('button', { name: 'Car, edit group' }).click();
   await dialog(page).getByLabel('Name', { exact: true }).fill('Garage');
   await dialog(page).getByRole('button', { name: 'Save' }).click();
-  await expect(page.getByRole('button', { name: 'Garage, change group' })).toBeFocused();
-  await page.getByRole('button', { name: 'Garage, change group' }).click();
+  await expect(page.getByRole('button', { name: 'Garage, edit group' })).toBeFocused();
+  await page.getByRole('button', { name: 'Garage, edit group' }).click();
   await dialog(page).getByRole('button', { name: 'Delete group, keep 2 tasks' }).click();
   await expect(page.getByRole('region', { name: 'No group' }).locator('b')).toHaveText(['Check tyre pressure', 'Wash the car']);
   await toast(page).getByRole('button', { name: 'Undo' }).click();

@@ -3,6 +3,8 @@
   import type { SettingsPage } from '../../shared/api.ts';
   import Field from '../lib/Field.svelte';
   import Form from '../lib/Form.svelte';
+  import type { Failure } from '../lib/api.ts';
+  import { takeFocus } from '../lib/look.ts';
   import { settings } from '../lib/settings.svelte.ts';
   import { taska } from '../lib/taska.svelte.ts';
 
@@ -18,13 +20,20 @@
   let sent = $state(false);
   let arrived = $state<boolean | null>(null);
   let copied = $state(false);
+  let wrong = $state('');
 
   const publicServer = $derived(/^(https?:\/\/)?ntfy\.sh\/?$/i.test(server.trim()));
   const sameServer = $derived(server.trim().replace(/\/$/, '') === connection?.server);
-  const advanced = !!connection && (connection.server !== 'https://ntfy.sh' || connection.hasToken);
+  let more = $state(!!connection && (connection.server !== 'https://ntfy.sh' || connection.hasToken));
+  let stopping = $state(false);
 
   async function save() {
-    await settings.save('/api/settings/connection', { topic, server, token, removeToken, clickUrl });
+    try {
+      await settings.save('/api/settings/connection', { topic, server, token, removeToken, clickUrl });
+    } catch (error) {
+      if (['server', 'token', 'clickUrl'].includes((error as Failure).field ?? '')) more = true;
+      throw error;
+    }
     token = '';
     sent = true;
     arrived = null;
@@ -43,17 +52,24 @@
     setTimeout(() => { copied = false; }, 2000);
   }
   async function disconnect() {
-    await taska.attempt(() => settings.save('/api/settings/connection/remove'));
-    taska.back();
+    wrong = '';
+    try {
+      await settings.save('/api/settings/connection/remove');
+      taska.typed = false;
+      void taska.refresh();
+      taska.back();
+    } catch (error) {
+      if (!taska.signedOut(error)) wrong = (error as Error).message;
+    }
   }
 </script>
 
 {#if sent && arrived === null}
-  <p>ntfy has accepted the message. Is it on your phone?</p>
+  <p {@attach takeFocus}>ntfy has accepted the message. Is it on your phone?</p>
   <button class="btn go wide" onclick={() => { arrived = true; taska.back(); }}>Yes, it arrived</button>
   <button class="btn quiet" onclick={() => { arrived = false; }}>No, I see nothing</button>
 {:else if arrived === false}
-  <ul class="steps">
+  <ul class="steps" {@attach takeFocus}>
     <li><span>Is the topic in the ntfy app exactly <code>{topic}</code>?</span></li>
     <li><span>Does the app use the same server, <code>{server}</code>?</span></li>
     <li><span>Are notifications for ntfy allowed in the settings of your phone?</span></li>
@@ -74,7 +90,7 @@
           {#if publicServer}<p class="help">Anyone who knows it can read along, so keep it long and random.</p>{/if}
         {/snippet}
       </Field>
-      <details open={advanced || !!(wrong && ['server', 'token', 'clickUrl'].includes(wrong.field ?? '')) || undefined}>
+      <details bind:open={more}>
         <summary>Own server, token and address</summary>
         <div>
           <Field label="Server" id="server" names={['server']} {wrong}>
@@ -93,5 +109,11 @@
       </details>
     {/snippet}
   </Form>
-  {#if connection}<button class="btn quiet" onclick={disconnect}>Stop using ntfy</button>{/if}
+  {#if stopping}
+    <p {@attach takeFocus}>No more messages will be sent. To use this topic again later, keep it somewhere: <code>{connection?.topic}</code></p>
+    <div class="foot"><button class="btn quiet start" onclick={() => { stopping = false; }}>Keep it</button><button class="btn go" onclick={disconnect}>Stop</button></div>
+    {#if wrong}<p class="err" role="alert">{wrong}</p>{/if}
+  {:else if connection}
+    <button class="btn quiet" onclick={() => { stopping = true; }}>Stop using ntfy</button>
+  {/if}
 {/if}

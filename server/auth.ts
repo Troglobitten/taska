@@ -60,7 +60,7 @@ export function matchesSetupCode(typed: unknown, code: string): boolean {
  */
 export class Guard {
   #tries = new Map<string, { wrong: number; until: number }>();
-  #busy = 0;
+  #busy = { known: 0, stranger: 0 };
   readonly now: () => number;
   constructor(now: () => number = () => performance.now()) {
     this.now = now;
@@ -70,20 +70,22 @@ export class Guard {
     const entry = this.#tries.get(who) ?? { wrong: 0, until: 0 };
     const wait = Math.ceil((entry.until - this.now()) / 1000);
     if (wait > 0) throw new TooFast(wait);
-    if (this.#busy >= 4) throw new TooFast(1);
+    // Strangers who all try at once leave room for the devices of the household.
+    const kind = who.startsWith('device ') ? 'known' : 'stranger';
+    if (this.#busy[kind] >= 3) throw new TooFast(1);
     // Counted as wrong beforehand, so a burst of tries at once doesn't slip through.
     entry.wrong++;
     entry.until = entry.wrong > 5 ? this.now() + 1000 * Math.min(30, 2 ** (entry.wrong - 6)) : 0;
     this.#tries.delete(who);
     this.#tries.set(who, entry);
     if (this.#tries.size > 10_000) this.#tries.delete(this.#tries.keys().next().value!);
-    this.#busy++;
+    this.#busy[kind]++;
     try {
       const result = await check();
       if (result !== null) this.#tries.delete(who);
       return result;
     } finally {
-      this.#busy--;
+      this.#busy[kind]--;
     }
   }
 }

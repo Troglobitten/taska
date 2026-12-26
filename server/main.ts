@@ -1,12 +1,12 @@
 import { serve } from '@hono/node-server';
 import { getConnInfo } from '@hono/node-server/conninfo';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import { createServer, type Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import type { DatabaseSync } from 'node:sqlite';
 import { createApp } from './app.ts';
-import { backupFolder, listBackups, makeBackup } from './backups.ts';
+import { allBackups, backupFolder, listBackups, makeBackup } from './backups.ts';
 import { runCommand } from './cli.ts';
 import { dayOf, systemClock } from './clock.ts';
 import { readConfig, VERSION, type Config } from './config.ts';
@@ -32,7 +32,7 @@ async function start(config: Config): Promise<void> {
   const open = db;
 
   const webDir = fileURLToPath(new URL('../dist', import.meta.url));
-  const { app, messenger, setupCode, runBackup } = createApp({ db: open, config, clock, send, log, webDir, remote: (c) => getConnInfo(c).remote.address });
+  const { app, messenger, setupCode, runBackup, checkSecondBackup } = createApp({ db: open, config, clock, send, log, webDir, remote: (c) => getConnInfo(c).remote.address });
   const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, ({ port }) => {
     log(`Taska ${VERSION} is running. Your data is in ${config.dataDir}`);
     // Inside a container the addresses and the port are not the ones you use from outside.
@@ -51,21 +51,29 @@ async function start(config: Config): Promise<void> {
     process.exit(1);
   });
 
-  let backing = false;
+  checkSecondBackup();
   const everySoOften = async () => {
     const { timeZone } = readSettings(open);
-    const last = listBackups(backupFolder(config)).find(({ kind }) => kind === 'daily');
-    if (!backing && (!last || dayOf(last.at, timeZone) !== dayOf(clock(), timeZone))) {
-      backing = true;
-      await runBackup('daily').catch((error: Error) => {
-        const text = error.message;
-        if (readSettings(open).backupError !== text) log(`The backup failed: ${text}`);
-        writeSettings(open, { backupError: text });
-      }).finally(() => { backing = false; });
+    const today = dayOf(clock(), timeZone);
+    if (!listBackups(backupFolder(config)).some(({ kind, at }) => kind === 'daily' && dayOf(at, timeZone) === today)) {
+      try {
+        runBackup('daily');
+      } catch (error) {
+        const text = (error as Error).message;
+        if (readSettings(open).backupError !== text) {
+          log(`The backup failed: ${text}`);
+          writeSettings(open, { backupError: text });
+        }
+      }
     }
     await messenger.check();
   };
-  const tick = () => everySoOften().catch((error: Error) => log(`Background work failed: ${error.message}`));
+  let lastProblem = '';
+  const tick = () => everySoOften().then(() => { lastProblem = ''; }, (error: Error) => {
+    // Once, not every twenty seconds.
+    if (error.message !== lastProblem) log(`Background work failed: ${error.message}`);
+    lastProblem = error.message;
+  });
   const timer = setInterval(tick, 20_000);
   void tick();
 
@@ -88,13 +96,19 @@ async function start(config: Config): Promise<void> {
 }
 
 async function prepareDatabase(config: Config): Promise<DatabaseSync> {
-  const db = openDatabase(databasePath(config.dataDir));
+  const path = databasePath(config.dataDir);
+  if (!existsSync(path) || statSync(path).size === 0) {
+    // Starting empty here would look as if everything is gone, and new backups would slowly push out the good ones.
+    const [newest] = allBackups(config);
+    if (newest) throw new StartupError(`The database is ${existsSync(path) ? 'empty' : 'missing'}, but there are backups. The newest is ${newest.name}. Restore it, or move the backups to another folder if you want to start with an empty Taska.`);
+  }
+  const db = openDatabase(path);
   try {
     const today = dayOf(clock(), safeTimeZone(db));
     await migrate(db, {
       today, log,
       backup: async (from) => {
-        const { name } = await makeBackup(db, config, 'before-update', clock);
+        const { name } = makeBackup(db, config, 'before-update', clock);
         log(`Made a backup before updating from data version ${from}: ${name}`);
       },
     });
@@ -118,7 +132,7 @@ function safeTimeZone(db: DatabaseSync): string {
 /** A page instead of a crash: what happened, that the data is safe, and how to go on. */
 function explain(config: Config, error: Error): void {
   const what = error instanceof StartupError ? error.message : `Taska could not open its data: ${error.message}`;
-  const backups = listBackups(backupFolder(config));
+  const backups = allBackups(config);
   const advice = ['Nothing was changed.'];
   if (error instanceof NewerDatabase) {
     const fitting = backups.find(({ version }) => version <= error.known);

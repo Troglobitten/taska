@@ -23,10 +23,13 @@ async function filled(dir: string) {
     for (const ago of [40, 20, index]) store.change(() => store.complete(id, { id: newId(), ago }));
     return id;
   });
+  db.exec("UPDATE tasks SET notes = 'Notes for ' || name");
   store.change(() => store.pause(ids[0]!));
   store.change(() => store.deleteTask(ids[1]!));
   return { db, store, ids };
 }
+/** Without the settings, because a restore changes some of those on purpose. */
+const tasksOf = (db: DatabaseSync) => JSON.parse(fingerprint(db, today))[1] as unknown[][];
 const count = (db: DatabaseSync, table: string) => (db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n;
 
 /** The way SQLite wants a table changed: build a new one, copy, drop the old one. */
@@ -56,6 +59,9 @@ for (const [name, bad] of Object.entries<Migration>({
   'loses a task': rebuild("SELECT * FROM tasks WHERE name <> 'Task 3'"),
   'loses history': { name: 'test', run: (db) => db.exec('DELETE FROM completions WHERE rowid = 1') },
   'changes a rhythm': { name: 'test', run: (db) => db.exec("UPDATE tasks SET every = every + 1 WHERE name = 'Task 4'") },
+  'wipes the notes': { name: 'test', run: (db) => db.exec("UPDATE tasks SET notes = ''") },
+  'loses a group name': { name: 'test', run: (db) => db.exec("UPDATE groups SET name = 'x'") },
+  'forgets a setting': { name: 'test', run: (db) => db.exec("DELETE FROM settings WHERE key = 'timeZone'") },
   'crashes halfway': { name: 'test', run: (db) => db.exec("UPDATE tasks SET name = 'x'; SELECT * FROM nowhere;") },
 })) {
   test(`an update that ${name} changes nothing at all`, async () => {
@@ -102,7 +108,11 @@ test('the sample of every released version updates correctly', async () => {
     const db = openDatabase(path);
     await migrate(db, { today: expected.today, backup: async () => {} });
     assert.equal(schemaVersion(db), migrations.length);
-    assert.equal(fingerprint(db, expected.today), expected.fingerprint, name);
+    const [settings, tasks] = JSON.parse(fingerprint(db, expected.today));
+    const [oldSettings, oldTasks] = JSON.parse(expected.fingerprint);
+    assert.deepEqual(tasks, oldTasks, name);
+    // A newer version may know more settings.
+    assert.deepEqual({ ...settings, ...oldSettings }, settings, name);
     db.close();
   }
 });
@@ -111,7 +121,7 @@ test('a backup is a complete, checked copy and also goes to the second location'
   using temp = tempDir();
   using disk = tempDir();
   const { db } = await filled(temp.dir);
-  const { name, secondError } = await makeBackup(db, configFor(temp.dir, { backupDir: disk.dir }), 'daily', clock);
+  const { name, secondError } = makeBackup(db, configFor(temp.dir, { backupDir: disk.dir }), 'daily', clock);
   assert.equal(secondError, null);
   assert.equal(name, 'taska-2026-12-26T090000Z-daily-v1.db');
   for (const folder of [backupFolder({ dataDir: temp.dir }), disk.dir]) {
@@ -128,7 +138,7 @@ test('a broken second location does not stop the first', async () => {
   using temp = tempDir();
   const { db } = await filled(temp.dir);
   writeFileSync(join(temp.dir, 'file'), '');
-  const { name, secondError } = await makeBackup(db, configFor(temp.dir, { backupDir: join(temp.dir, 'file', 'x') }), 'daily', clock);
+  const { name, secondError } = makeBackup(db, configFor(temp.dir, { backupDir: join(temp.dir, 'file', 'x') }), 'daily', clock);
   assert.ok(secondError);
   assert.equal(listBackups(backupFolder({ dataDir: temp.dir }))[0]!.name, name);
   db.close();
@@ -138,7 +148,7 @@ test('7 daily and 4 weekly backups stay, and all from before an update', () => {
   const start = Temporal.Instant.from('2026-12-26T02:10:00Z');
   const make = (days: number, kind: Kind = 'daily'): Backup => ({ name: `${kind}${days}`, at: start.subtract({ hours: 24 * days }), kind, version: 1 });
   // Run it day after day, the way it really happens.
-  let kept: Backup[] = [make(200, 'before-update'), make(150, 'before-update')];
+  let kept: Backup[] = [make(200, 'before-update'), make(150, 'before-update'), ...[1, 2, 3, 4, 5, 6, 7].map((days) => make(300 + days, 'manual'))];
   for (let ago = 100; ago >= 0; ago--) {
     kept = [make(ago), ...kept];
     const gone = new Set(expendable(kept));
@@ -149,6 +159,7 @@ test('7 daily and 4 weekly backups stay, and all from before an update', () => {
   assert.ok(daily.at(-1)! >= 19 && daily.at(-1)! <= 27, `oldest is ${daily.at(-1)} days old`);
   assert.ok(daily.length >= 9 && daily.length <= 11);
   assert.equal(kept.filter(({ kind }) => kind === 'before-update').length, 2);
+  assert.deepEqual(kept.filter(({ kind }) => kind === 'manual').map(({ name }) => name), ['manual301', 'manual302', 'manual303', 'manual304', 'manual305']);
 });
 
 test('restoring saves the current state, keeps the password and signs everyone out', async () => {
@@ -156,28 +167,28 @@ test('restoring saves the current state, keeps the password and signs everyone o
   const config = configFor(temp.dir);
   const { db, store, ids } = await filled(temp.dir);
   writeSettings(db, { password: 'old' });
-  const then = fingerprint(db, today);
-  const { name } = await makeBackup(db, config, 'daily', clock);
+  const then = tasksOf(db);
+  const { name } = makeBackup(db, config, 'daily', clock);
   store.change(() => store.deleteTask(ids[2]!));
   writeSettings(db, { password: 'new' });
   db.exec("INSERT INTO sessions VALUES ('a', 'Phone', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2027-01-01T00:00:00Z')");
-  const now = fingerprint(db, today);
+  const now = tasksOf(db);
   db.close();
 
   clock.add({ minutes: 5 });
-  const { saved, setAside, keptPassword } = await restore(config, name, clock);
+  const { saved, setAside, keptPassword } = restore(config, name, clock);
   assert.ok(saved && !setAside && keptPassword);
   const after = openDatabase(databasePath(temp.dir));
-  assert.equal(fingerprint(after, today), then);
+  assert.deepEqual(tasksOf(after), then);
   assert.equal(readSettings(after).password, 'new');
   assert.equal(count(after, 'sessions'), 0);
   after.close();
 
   // And back again.
   clock.add({ minutes: 5 });
-  await restore(config, saved, clock);
+  restore(config, saved, clock);
   const back = openDatabase(databasePath(temp.dir));
-  assert.equal(fingerprint(back, today), now);
+  assert.deepEqual(tasksOf(back), now);
   back.close();
 });
 
@@ -185,16 +196,16 @@ test('restoring over a damaged database sets it aside untouched', async () => {
   using temp = tempDir();
   const config = configFor(temp.dir);
   const { db } = await filled(temp.dir);
-  const expected = fingerprint(db, today);
-  const { name } = await makeBackup(db, config, 'daily', clock);
+  const expected = tasksOf(db);
+  const { name } = makeBackup(db, config, 'daily', clock);
   db.close();
   const broken = readFileSync(databasePath(temp.dir)).fill(7, 100, 9000);
   writeFileSync(databasePath(temp.dir), broken);
-  const { saved, setAside, keptPassword } = await restore(config, name, clock);
+  const { saved, setAside, keptPassword } = restore(config, name, clock);
   assert.ok(!saved && setAside && !keptPassword);
   assert.deepEqual(readFileSync(join(temp.dir, setAside)), broken);
   const after = openDatabase(databasePath(temp.dir));
-  assert.equal(fingerprint(after, today), expected);
+  assert.deepEqual(tasksOf(after), expected);
   after.close();
 });
 
@@ -202,15 +213,64 @@ test('restore only takes the name of a real, undamaged backup', async () => {
   using temp = tempDir();
   const config = configFor(temp.dir);
   const { db } = await filled(temp.dir);
-  const { name } = await makeBackup(db, config, 'daily', clock);
+  const { name } = makeBackup(db, config, 'daily', clock);
   db.close();
-  for (const wrong of ['../taska.db', 'taska.db', name.replace('26', '25'), `../backups/${name}`]) await assert.rejects(restore(config, wrong, clock), StartupError);
+  for (const wrong of ['../taska.db', 'taska.db', name.replace('26', '25'), `../backups/${name}`]) assert.throws(() => restore(config, wrong, clock), StartupError);
   const path = join(backupFolder(config), name);
   writeFileSync(path, readFileSync(path).fill(7, 5000, 9000));
   const before = readFileSync(databasePath(temp.dir));
-  await assert.rejects(restore(config, name, clock));
+  assert.throws(() => restore(config, name, clock));
   assert.deepEqual(readFileSync(databasePath(temp.dir)), before);
   assert.ok(!existsSync(`${databasePath(temp.dir)}.new`));
+});
+
+test('a restore never throws away the backup it is restoring', async () => {
+  using temp = tempDir();
+  using disk = tempDir();
+  const config = configFor(temp.dir, { backupDir: disk.dir });
+  const { db, store, ids } = await filled(temp.dir);
+  const wanted = tasksOf(db);
+  // The oldest of the five that are kept, and an old daily one that was put back by hand.
+  const oldest = makeBackup(db, config, 'before-restore', clock).name;
+  const byHand = 'taska-2020-01-01T000000Z-daily-v1.db';
+  copyFileSync(join(disk.dir, oldest), join(backupFolder(config), byHand));
+  store.change(() => store.deleteTask(ids[2]!));
+  db.close();
+  const newer = [...Array.from({ length: 4 }, (_, i) => `2026-12-27T10000${i}Z-before-restore`), ...Array.from({ length: 28 }, (_, i) => `2026-11-${10 + (i % 20)}T10000${i % 10}Z-daily`)];
+  for (const folder of [backupFolder(config), disk.dir]) for (const name of newer) writeFileSync(join(folder, `taska-${name}-v1.db`), '');
+  for (const name of [oldest, byHand]) {
+    restore(config, name, clock);
+    assert.ok(existsSync(join(backupFolder(config), name)), name);
+    if (name === oldest) assert.ok(existsSync(join(disk.dir, name)));
+    const after = openDatabase(databasePath(temp.dir));
+    assert.deepEqual(tasksOf(after), wanted);
+    after.close();
+  }
+});
+
+test('backups made in the same second all stay', async () => {
+  using temp = tempDir();
+  const { db } = await filled(temp.dir);
+  const names = [1, 2, 3].map(() => makeBackup(db, configFor(temp.dir), 'before-import', clock).name);
+  assert.equal(new Set(names).size, 3);
+  assert.equal(listBackups(backupFolder({ dataDir: temp.dir })).length, 3);
+  db.close();
+});
+
+test('when one copy of a backup is damaged, the other one is used', async () => {
+  using temp = tempDir();
+  using disk = tempDir();
+  const config = configFor(temp.dir, { backupDir: disk.dir });
+  const { db } = await filled(temp.dir);
+  const wanted = tasksOf(db);
+  const { name } = makeBackup(db, config, 'daily', clock);
+  db.close();
+  const path = join(backupFolder(config), name);
+  writeFileSync(path, readFileSync(path).fill(7, 5000, 9000));
+  restore(config, name, clock);
+  const after = openDatabase(databasePath(temp.dir));
+  assert.deepEqual(tasksOf(after), wanted);
+  after.close();
 });
 
 test('only one Taska per data folder', () => {

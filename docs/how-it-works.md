@@ -25,7 +25,8 @@ All of this is in one small file, [shared/time.ts](../shared/time.ts).
 - Nothing to mention means no message.
 - A message is written at the moment it is sent, so something you just finished isn't in it.
 - "Each task once" means until ntfy has accepted a message about it, once every round.
-- If ntfy can't be reached, the daily message is tried again later that day. Otherwise the next one covers it. After a week offline you get one message, not seven.
+- If ntfy can't be reached, the daily message is tried again later that day, and up to six hours later around midnight. Otherwise the next one covers it. After a week offline you get one message, not seven.
+- Tasks that come round within a week are not in the daily message, unless you choose that when you edit them.
 - A message of its own for a task is tried for an hour, then again at the same time the next day.
 - Changing a setting or a task never sends a message right away.
 - If it keeps failing, Taska tells you above the cards.
@@ -37,9 +38,10 @@ On ntfy.sh anyone who knows your topic can read along. That is why Taska suggest
 
 - **Saved means saved.** Every change is on disk before the screen shows it.
 - **Nothing disappears by itself.** Undo marks something as undone. Deleted tasks go to a trash that only you can empty.
-- **Nobody overwrites anybody.** If someone else changed a task while you were editing it, Taska says so and keeps their change.
-- **Updates** make a backup first. Before an update becomes final, Taska checks that every task still has the same history and the same time left. If not, nothing changes.
+- **Nobody overwrites anybody.** If someone else changed a task while you were editing it, Taska shows their change and keeps what you typed, so you can save again.
+- **Updates** make a backup first. Before an update becomes final, Taska checks that every task still has the same name, notes, group, history and time left, and that your settings are the same. If not, nothing changes.
 - **Every released version** leaves a sample database behind in [test/fixtures](../test/fixtures). Each new version must update all of them correctly.
+- **A missing database** never turns into an empty Taska while there are backups. Taska tells you which one to restore.
 - **Export** gives you one readable file with everything you entered. Your password, devices and ntfy details are not in it.
 
 ## Safety

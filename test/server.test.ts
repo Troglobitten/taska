@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -148,4 +148,40 @@ test('when the data is from a newer version there is a page that explains it', a
   const broken = await run(temp.dir, port);
   assert.match(await (await up(port, '/')).text(), /could not open its data/);
   await kill(broken.child);
+});
+
+test('when the database disappears, Taska points to the backups instead of starting empty', async () => {
+  using temp = tempDir();
+  const port = await freePort();
+  const first = await run(temp.dir, port);
+  await up(port);
+  await kill(first.child);
+  const path = databasePath(temp.dir);
+  renameSync(path, join(temp.dir, 'elsewhere'));
+  const [{ name } = { name: '' }] = listBackups(backupFolder({ dataDir: temp.dir }));
+  for (const problem of ['missing', 'empty']) {
+    if (problem === 'empty') writeFileSync(path, '');
+    const server = await run(temp.dir, port);
+    const page = await (await up(port, '/')).text();
+    assert.match(page, new RegExp(`The database is ${problem}, but there are backups`));
+    assert.ok(page.includes(name));
+    await kill(server.child);
+  }
+  rmSync(path);
+  assert.equal((await run(temp.dir, 0, ['restore', name])).code, 0);
+  const again = await run(temp.dir, port);
+  assert.equal((await up(port)).status, 200);
+  await kill(again.child);
+});
+
+test('a second backup location that does not work is reported at the start', async () => {
+  using temp = tempDir();
+  writeFileSync(join(temp.dir, 'file'), '');
+  const port = await freePort();
+  process.env.TASKA_BACKUP_DIR = join(temp.dir, 'file', 'x');
+  const server = await run(temp.dir, port);
+  delete process.env.TASKA_BACKUP_DIR;
+  await up(port);
+  assert.match(server.output(), /second location failed/);
+  await kill(server.child);
 });

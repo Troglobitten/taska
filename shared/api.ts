@@ -24,7 +24,7 @@ export type Task = {
 export type Group = { id: string; name: string };
 export type Notice = { id: 'backup' | 'second-backup' | 'messages'; text: string };
 
-export type Home = { today: string; tasks: Task[]; groups: Group[]; notices: Notice[]; trash: number; version: string };
+export type Home = { today: string; tasks: Task[]; groups: Group[]; notices: Notice[]; trash: number; version: string; /** Whether a phone gets messages. */ connected: boolean };
 
 /** The answer to every change. `undo` is a ticket for POST /api/undo. */
 export type Changed = { home: Home; undo: string | null; taskId: string | null; already?: boolean };

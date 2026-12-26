@@ -22,4 +22,6 @@
 {:else if wrong}
   <p class="err" role="alert">{wrong}</p>
   <button class="btn quiet" onclick={start}>Try again</button>
+{:else}
+  <p class="help patient" role="status">Loading…</p>
 {/if}

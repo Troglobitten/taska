@@ -91,7 +91,7 @@ For messages, go to **Settings → Phone messages → Connect your phone** and f
 > [!IMPORTANT]
 > Never put Taska on the internet over plain `http://`. At home that's fine. To use it away from home, put an HTTPS proxy in front of it and set `TASKA_BASE_URL`. [Here is how](docs/server.md#use-it-away-from-home).
 
-- **Updating** is `docker compose pull` and `docker compose up -d`. Taska makes a backup first, and changes nothing unless every task comes through with the same history and time left.
+- **Updating** is `docker compose pull` and `docker compose up -d`. Taska makes a backup first, and changes nothing unless everything comes through intact.
 - **Backups** are made every day. Give them a [second place](docs/server.md#backups), because otherwise a broken disk takes them along.
 - **Forgot the password?** Run `docker compose exec taska taska password`.
 

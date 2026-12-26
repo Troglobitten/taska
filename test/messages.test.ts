@@ -102,6 +102,78 @@ test('after a week without a connection you get one message', async () => {
   assert.deepEqual(await taska.at('2026-12-31T21:00'), []);
 });
 
+test('a message that could not be sent late in the evening still comes, but not in the middle of the next day', async () => {
+  using taska = await connected();
+  await taska.add('Plants', 1, 'w', 0);
+  // Only on Saturday, at 23:30. 26 December 2026 is a Saturday.
+  writeSettings(taska.db, { days: [false, false, false, false, false, true, false], dailyTime: '23:30', mention: 'daily' });
+  taska.ntfy.fails = 'No connection.';
+  assert.deepEqual(await taska.at('2026-12-26T23:30'), []);
+  taska.ntfy.fails = null;
+  assert.deepEqual(await taska.at('2026-12-27T00:20'), ['About now: Plants']);
+  assert.deepEqual(await taska.at('2026-12-27T00:40'), []);
+  taska.ntfy.fails = 'No connection.';
+  await taska.at('2027-01-02T23:30');
+  taska.ntfy.fails = null;
+  assert.deepEqual(await taska.at('2027-01-03T09:00'), []);
+});
+
+test('if it can not be written down that a message was sent, it is still sent only once', async () => {
+  using taska = await connected();
+  await taska.add('Plants', 1, 'w', 0);
+  taska.ntfy.meanwhile = () => taska.db.exec('PRAGMA query_only = ON');
+  taska.clock.set('2026-12-26T09:00');
+  for (let i = 0; i < 30; i++) {
+    await assert.rejects(taska.messenger.check());
+    taska.clock.add({ seconds: 20 });
+  }
+  assert.equal(taska.sent.length, 1);
+  taska.db.exec('PRAGMA query_only = OFF');
+  await taska.at('2026-12-26T09:30');
+  assert.deepEqual(await taska.at('2026-12-26T10:00'), []);
+  assert.ok(readSettings(taska.db).dailyHandled);
+});
+
+test('what you change while a message is on its way counts for the next one', async () => {
+  using taska = await connected();
+  for (const name of ['A', 'B', 'C']) {
+    await taska.add(name, 1, 'w', 0);
+    await taska.edit(name, { message: 'own', messageBefore: 0, messageTime: '12:00' });
+  }
+  // The first one goes out, then B is done and another phone is connected.
+  taska.ntfy.meanwhile = async () => { await taska.done((await taska.task('B')).id); };
+  assert.deepEqual(await taska.at('2026-12-26T12:00'), ['About now: A', 'About now: C']);
+
+  await taska.add('D', 1, 'w', 1);
+  await taska.add('E', 1, 'w', 1);
+  for (const name of ['D', 'E']) await taska.edit(name, { message: 'own', messageBefore: 0, messageTime: '12:00' });
+  taska.ntfy.topics.length = 0;
+  taska.ntfy.meanwhile = () => writeSettings(taska.db, { ntfy: { ...connection, topic: 'new' }, messagesFrom: '2026-12-27T11:00:01Z' });
+  assert.equal((await taska.at('2026-12-27T12:00')).length, 1);
+  // The new phone hears about both, at the next chosen time.
+  assert.deepEqual(await taska.at('2026-12-28T12:00'), ['About now: D', 'About now: E']);
+  assert.deepEqual(taska.ntfy.topics, ['x', 'new', 'new']);
+
+  // An old attempt that fails says nothing about the new connection.
+  await taska.add('F', 1, 'w', 0);
+  taska.ntfy.fails = 'The old server is gone.';
+  taska.ntfy.meanwhile = () => writeSettings(taska.db, { ntfy: { ...connection, topic: 'newer' }, messagesFrom: '2026-12-29T08:00:01Z' });
+  await taska.at('2026-12-29T09:00');
+  assert.equal(readSettings(taska.db).messageError, null);
+});
+
+test('after travelling west the message of that day still comes', async () => {
+  using taska = await connected('2026-12-26T08:00');
+  await taska.phone.post('/api/settings/time-zone', { timeZone: 'Pacific/Auckland' });
+  writeSettings(taska.db, { mention: 'daily' });
+  await taska.add('Plants', 1, 'w', 0);
+  // Nine in the morning of the 27th there, and a day later nine in the morning of the 27th in Los Angeles.
+  assert.equal((await taska.at('2026-12-26T21:00')).length, 1);
+  await taska.phone.post('/api/settings/time-zone', { timeZone: 'America/Los_Angeles' });
+  assert.deepEqual(await taska.at('2026-12-26T21:01'), []);
+  assert.equal((await taska.at('2026-12-27T18:00')).length, 1);
+});
+
 test('changing something never sends a message right away', async () => {
   using taska = await connected('2026-12-26T11:00');
   await taska.add('Plants', 1, 'w', 0);

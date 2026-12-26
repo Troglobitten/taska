@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, accessSync, constants } from 'node:fs';
 import { join } from 'node:path';
 import { timing, type Pause, type Unit } from '../shared/time.ts';
 import { migrations as allMigrations, type Migration } from './migrations.ts';
+import { readSettings } from './settings.ts';
 
 /** Marks a file as a Taska database ("task" in ASCII). */
 const APPLICATION_ID = 0x7461736b;
@@ -61,20 +62,21 @@ export function prepareFolder(path: string, what: string): void {
 }
 
 /**
- * What must be the same before and after an update: every task, its last-done day and its time left,
- * and the number of history entries. Row counts alone would not notice two swapped columns.
+ * What must be the same before and after an update: every task with its name, notes, group and message,
+ * its last-done day and its time left, the number of history entries, and all settings.
+ * Row counts alone would not notice two swapped columns.
  */
 export function fingerprint(db: DatabaseSync, today: number): string {
   const tasks = db.prepare(`
-    SELECT id, every, unit, first_due AS firstDue, deleted_at IS NOT NULL AS deleted,
+    SELECT id, name, notes, message, message_before, message_time, (SELECT name FROM groups WHERE id = group_id) AS in_group, every, unit, first_due AS firstDue, deleted_at IS NOT NULL AS deleted,
       (SELECT max(day) FROM completions WHERE task_id = tasks.id AND undone_at IS NULL) AS last,
       (SELECT count(*) FROM completions WHERE task_id = tasks.id) AS entries
-    FROM tasks ORDER BY id`).all() as { id: string; every: number; unit: Unit; firstDue: number; deleted: number; last: number | null; entries: number }[];
+    FROM tasks ORDER BY id`).all() as { id: string; name: string; notes: string; message: string; message_before: number; message_time: string; in_group: string | null; every: number; unit: Unit; firstDue: number; deleted: number; last: number | null; entries: number }[];
   const pauses = db.prepare('SELECT from_day AS "from", to_day AS "to" FROM pauses WHERE task_id = ? ORDER BY from_day, to_day');
-  return JSON.stringify(tasks.map((task) => {
+  return JSON.stringify([readSettings(db), tasks.map((task) => {
     const { left, state } = timing({ ...task, pauses: pauses.all(task.id) as Pause[] }, today);
-    return [task.id, task.last, task.entries, task.deleted, left, state];
-  }));
+    return [task.id, task.name, task.notes, task.in_group, task.message, task.message_before, task.message_time, task.last, task.entries, task.deleted, left, state];
+  })]);
 }
 
 type MigrateOptions = {
@@ -110,7 +112,7 @@ export async function migrate(db: DatabaseSync, { today, backup, migrations = al
         migration.run(db);
       }
       if (db.prepare('PRAGMA foreign_key_check').all().length) throw new Error('The update broke links between tables.');
-      if (before !== null && fingerprint(db, today) !== before) throw new Error('After the update, some tasks no longer had the same history or time left.');
+      if (before !== null && fingerprint(db, today) !== before) throw new Error('After the update, not everything was still the same.');
       db.exec(`PRAGMA user_version = ${to}; PRAGMA application_id = ${APPLICATION_ID};`);
     });
   } finally {

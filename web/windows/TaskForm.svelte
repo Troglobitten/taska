@@ -2,7 +2,7 @@
   import { untrack } from 'svelte';
   import type { MessageKind, Task } from '../../shared/api.ts';
   import { amount, fullTime, toDay, unitWord, type Unit } from '../../shared/time.ts';
-  import { newId } from '../lib/api.ts';
+  import { Failure, newId } from '../lib/api.ts';
   import Field from '../lib/Field.svelte';
   import Form from '../lib/Form.svelte';
   import { cardButton, taska } from '../lib/taska.svelte.ts';
@@ -10,32 +10,57 @@
   let { win }: { win: { id?: string } } = $props();
 
   // What it was when the window opened. A change on another device must not move under your hands.
-  const task: Task | undefined = untrack(() => (win.id ? taska.task(win.id) : undefined));
-  const groups = untrack(() => taska.home?.groups ?? []);
+  const start: Task | undefined = untrack(() => (win.id ? taska.task(win.id) : undefined));
+  let task = $state.raw(start);
+  let groups = $state.raw(untrack(() => taska.home?.groups ?? []));
   const today = untrack(() => toDay(taska.home?.today) ?? 0);
-  const id = task?.id ?? newId();
+  const id = start?.id ?? newId();
 
-  let name = $state(task?.name ?? '');
-  let every = $state<number | null>(task?.every ?? 1);
-  let unit = $state<Unit>(task?.unit ?? 'w');
-  let group = $state(task?.groupId ?? '');
+  let name = $state(start?.name ?? '');
+  let every = $state<number | null>(start?.every ?? 1);
+  let unit = $state<Unit>(start?.unit ?? 'w');
+  let group = $state(start?.groupId ?? '');
   let newGroup = $state('');
-  let notes = $state(task?.notes ?? '');
-  let message = $state<MessageKind>(task?.message ?? 'daily');
-  let messageBefore = $state(task?.messageBefore ?? 0);
-  let messageTime = $state(task?.messageTime ?? '18:30');
+  let notes = $state(start?.notes ?? '');
+  let message = $state<MessageKind>(start?.message ?? 'daily');
+  let messageBefore = $state(start?.messageBefore ?? 0);
+  let messageTime = $state(start?.messageTime ?? '18:30');
 
   // Only while a task was never done. It starts at "Just done" and stays there until you slide it.
-  const withSlider = !task?.hasHistory;
+  const withSlider = $derived(!task?.hasHistory);
   const full = $derived(fullTime(today, Math.min(999, Math.max(1, Math.trunc(every ?? 1) || 1)), unit));
-  let picked = $state<number | null>(task ? Math.max(0, task.left) : null);
+  let picked = $state<number | null>(start ? Math.max(0, start.left) : null);
   let moved = $state(false);
   const left = $derived(Math.min(full, picked ?? full));
 
   const LEADS = [[0, 'When time is up'], [1, '1 day before'], [3, '3 days before'], [7, '1 week before'], [14, '2 weeks before']] as const;
-  const leads = LEADS.some(([days]) => days === task?.messageBefore) || !task ? LEADS : [...LEADS, [task.messageBefore, `${amount(task.messageBefore)} before`] as const];
+  const leads = $derived(LEADS.some(([days]) => days === task?.messageBefore) || !task ? LEADS : [...LEADS, [task.messageBefore, `${amount(task.messageBefore)} before`] as const]);
+
+  /** Someone else changed it while you were typing. Their change comes in, except where you changed something yourself. */
+  function takeOver(now: Task, was: Task): void {
+    if (name === was.name) name = now.name;
+    if (every === was.every && unit === was.unit) ({ every, unit } = now);
+    if (group === (was.groupId ?? '')) group = now.groupId ?? '';
+    if (notes === was.notes) notes = now.notes;
+    if (message === was.message && messageBefore === was.messageBefore && messageTime === was.messageTime) ({ message, messageBefore, messageTime } = now);
+    task = now;
+  }
 
   async function save() {
+    try {
+      await send();
+    } catch (error) {
+      if (error instanceof Failure && error.kind === 'refused') {
+        await taska.refresh();
+        const now = taska.task(id);
+        if (task && now && now.version !== task.version) takeOver(now, task);
+        groups = taska.home?.groups ?? [];
+        if (group && group !== '+' && !groups.some((entry) => entry.id === group)) group = '';
+      }
+      throw error;
+    }
+  }
+  async function send() {
     const body = {
       name, every, unit,
       ...(group === '+' ? { newGroup } : { groupId: group || null }),
@@ -50,14 +75,15 @@
   }
   function remove() {
     taska.close();
-    void taska.attempt(() => taska.change(`/api/tasks/${id}/delete`, {}, () => `${task?.name}: deleted`));
+    const was = task?.name ?? '';
+    void taska.attempt(was, () => taska.change(`/api/tasks/${id}/delete`, {}, () => `${was}: deleted`));
   }
 </script>
 
 <Form {save} label={task ? 'Save' : 'Add task'}>
   {#snippet children(wrong)}
     <Field label="Name" id="name" names={['name']} {wrong}>
-      {#snippet children(marks)}<input class="t" id="name" name="name" maxlength="80" bind:value={name} data-first={task ? undefined : true} {...marks('name')} />{/snippet}
+      {#snippet children(marks)}<input class="t" id="name" name="name" bind:value={name} data-first={task ? undefined : true} {...marks('name')} />{/snippet}
     </Field>
     <Field label="Every" id="every" names={['every', 'unit']} {wrong}>
       {#snippet children(marks)}
@@ -77,13 +103,13 @@
           <option value="+">New group…</option>
         </select>
         {#if group === '+'}
-          <input class="t" name="newGroup" maxlength="40" placeholder="Name of the new group" aria-label="Name of the new group" {@attach (input: HTMLElement) => input.focus()} bind:value={newGroup} {...marks('newGroup')} />
+          <input class="t" name="newGroup" placeholder="Name of the new group" aria-label="Name of the new group" {@attach (input: HTMLElement) => input.focus()} bind:value={newGroup} {...marks('newGroup')} />
         {/if}
       {/snippet}
     </Field>
     {#if task}
       <Field label="Notes" id="notes" names={['notes']} {wrong}>
-        {#snippet children(marks)}<textarea class="t" id="notes" name="notes" maxlength="2000" bind:value={notes} {...marks('notes')}></textarea>{/snippet}
+        {#snippet children(marks)}<textarea class="t" id="notes" name="notes" bind:value={notes} {...marks('notes')}></textarea>{/snippet}
       </Field>
       <Field label="Phone message" id="message" names={['message', 'messageBefore', 'messageTime']} {wrong}>
         {#snippet children(marks)}
@@ -98,6 +124,7 @@
               <input class="t" type="time" name="messageTime" aria-label="Time" bind:value={messageTime} {...marks('messageTime')} />
             </div>
           {/if}
+          {#if message !== 'none' && !taska.home?.connected}<p class="help">No phone is connected yet. You can do that in Settings.</p>{/if}
         {/snippet}
       </Field>
     {/if}

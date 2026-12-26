@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { deviceName, Guard, hashPassword, matchesPassword, readDevice, signDevice, TooFast } from '../server/auth.ts';
+import { homeNetwork } from '../server/app.ts';
+import { deviceName, Guard, hashPassword, matchesPassword, readDevice, setPassword, signDevice, TooFast } from '../server/auth.ts';
 import { startTaska, ZONE } from './helpers.ts';
 
 test('nothing works without signing in', async () => {
@@ -91,6 +92,20 @@ test('signing out a lost phone, and changing the password signs out the rest', a
   assert.equal((await lost.post('/api/sign-in', { password: 'battery staple' })).status, 200);
 });
 
+test('the old password stops working at once, also for someone who is just signing in', async () => {
+  using taska = await startTaska();
+  for (let i = 0; i < 8; i++) {
+    const next = await hashPassword(`battery staple ${i}`);
+    const old = i ? `battery staple ${i - 1}` : 'correct horse';
+    const other = taska.browser();
+    const signingIn = other.post('/api/sign-in', { password: old });
+    await new Promise((resolve) => setTimeout(resolve, i * 4));
+    setPassword(taska.db, next, null);
+    await signingIn;
+    assert.equal((await other.get('/api/home')).status, 401, `after ${i * 4} ms`);
+  }
+});
+
 test('guessing gets slower, but a stranger can not lock you out', async () => {
   let now = 0;
   const guard = new Guard(() => now);
@@ -105,6 +120,11 @@ test('guessing gets slower, but a stranger can not lock you out', async () => {
   // At the same moment, too.
   const burst = await Promise.allSettled(Array.from({ length: 50 }, () => guard.attempt('address other', wrong)));
   assert.ok(burst.filter(({ status }) => status === 'fulfilled').length <= 6);
+  // However many strangers there are, your own device gets its turn.
+  const slow = () => new Promise<null>((resolve) => setTimeout(resolve, 20, null));
+  const crowd = Array.from({ length: 50 }, (_, i) => guard.attempt(`address ${i}`, slow).catch(() => null));
+  assert.equal(await guard.attempt('device mine', async () => 'in'), 'in');
+  await Promise.all(crowd);
 });
 
 test('a device that signed in before has its own counter', async () => {
@@ -124,6 +144,14 @@ test('only a proxy you named can tell who is visiting', async () => {
   assert.equal(await tryAll(), 429);
   taska.remote.address = '::ffff:172.18.0.2';
   assert.equal(await tryAll(), 401);
+});
+
+test('with IPv6 a whole home network counts as one visitor', () => {
+  const same = ['2001:db8:12:34::1', '2001:0db8:0012:0034:ffff:ffff:ffff:ffff', '2001:db8:12:34:5::'].map(homeNetwork);
+  assert.equal(new Set(same).size, 1);
+  assert.notEqual(homeNetwork('2001:db8:12:35::1'), same[0]);
+  assert.equal(homeNetwork('fe80::1%eth0'), homeNetwork('fe80::2'));
+  assert.equal(homeNetwork('192.0.2.7'), '192.0.2.7');
 });
 
 test('passwords and device marks', async () => {

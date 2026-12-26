@@ -20,6 +20,8 @@ async function shoot(name: string, size: { width: number; height: number }, colo
   await page.locator('main').waitFor();
   await page.evaluate(() => document.fonts.ready);
   await work(page);
+  // Off the cards, so none of them lights up.
+  await page.mouse.move(2, 2);
   await page.waitForTimeout(400);
   await page.screenshot({ path: join(folder, `${name}.png`) });
   await context.close();

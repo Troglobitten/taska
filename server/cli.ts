@@ -25,7 +25,7 @@ export async function runCommand(command: string, args: string[], config: Config
     }
     case 'backup':
       return withDatabase(config, async (db) => {
-        const { name, secondError } = await makeBackup(db, config, 'daily', clock);
+        const { name, secondError } = makeBackup(db, config, 'manual', clock);
         console.log(`Made ${name}`);
         if (secondError) console.error(`The second location failed: ${secondError}`);
         return secondError ? 1 : 0;
@@ -35,7 +35,7 @@ export async function runCommand(command: string, args: string[], config: Config
       if (!name) throw new StartupError('Which one? Use "backups" to see the list, then: restore <name>');
       const unlock = lockFolder(config.dataDir);
       try {
-        const { saved, setAside, keptPassword } = await restore(config, name, clock);
+        const { saved, setAside, keptPassword } = restore(config, name, clock);
         if (saved) console.log(`What you had until now is saved as ${saved}`);
         if (setAside) console.log(`The damaged database is set aside as ${setAside}`);
         console.log(`Restored ${name}. Every device is signed out.`);

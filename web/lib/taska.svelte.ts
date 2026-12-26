@@ -8,9 +8,15 @@ export type Win =
   | { kind: 'group'; id: string }
   | { kind: 'add' | 'settings' | 'messages' | 'connection' | 'backups' | 'account' | 'password' | 'more' | 'trash' | 'import' | 'time-zone' };
 
+type Failed = { name: string; work: () => Promise<unknown> };
 type Toast = { text: string; action?: { label: string; run: () => void } };
 type Step = { text: string; ticket: string; taskId: string | null };
 
+/** The day it is here, as a number. Like on the server, it ends at 03:00. */
+const dayHere = () => {
+  const now = new Date(Date.now() - 3 * 3_600_000);
+  return Math.round(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 86_400_000);
+};
 const remembered = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
 const remember = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch { /* private window */ } };
 
@@ -29,10 +35,24 @@ class Taska {
   /** Cards that were just done keep their place for a moment, so you see the bar refill. */
   held = $state.raw(new Map<string, Task>());
   busy = $state.raw(new Set<string>());
-  /** True right after a window closed, so the second half of a double click doesn't land on a card. */
+  /** True for a moment when a window closed or cards moved, so a press doesn't land on something that wasn't there yet. */
   resting = $state(false);
+  /** True while a finger or mouse button is down. Nothing moves then. */
+  pressing = false;
+  /** Set by a form as soon as you type something. */
+  typed = $state(false);
+  /** Set when closing would throw away what you typed: what to do if that's fine. */
+  leaving = $state.raw<(() => void) | null>(null);
+  /** Why the sign-in page appeared by itself. */
+  reason = $state('');
 
   #steps: Step[] = [];
+  #failed: Failed[] = [];
+  #undoing = false;
+  #lastUndo = -Infinity;
+  #goingBack = false;
+  /** What to open once the browser has gone back. */
+  #waiting: Win[] | null = null;
   #toastTimer = 0;
   #holdTimer = 0;
   #restTimer = 0;
@@ -46,7 +66,11 @@ class Taska {
   /* ---- starting and staying up to date ---- */
 
   async start(): Promise<void> {
+    history.scrollRestoration = 'manual';
+    // Left over from a reload while a window was open.
+    if (history.state?.depth) history.replaceState(null, '');
     try {
+      this.reason = '';
       const { stage } = await get<Session>('/api/session');
       if (stage === 'ready') this.#show(await get<Home>('/api/home'));
       this.stage = stage;
@@ -56,12 +80,12 @@ class Taska {
   }
 
   async refresh(): Promise<void> {
-    if (this.stage !== 'ready' || this.busy.size || this.held.size) return;
+    if (this.stage !== 'ready' || this.pressing || this.busy.size || this.held.size) return;
     const asked = ++this.#latest;
     try {
       const home = await get<Home>('/api/home');
       // Something changed while this was on its way, so it may be older than what is on screen.
-      if (asked !== this.#latest || this.busy.size || this.held.size) return;
+      if (asked !== this.#latest || this.pressing || this.busy.size || this.held.size) return;
       if (this.home && home.version !== this.home.version && !this.windows.length) return location.reload();
       if (JSON.stringify(home) !== JSON.stringify(this.home)) await glide(() => this.#show(home));
       else this.#show(home);
@@ -81,9 +105,11 @@ class Taska {
 
   signedOut(error: unknown): boolean {
     if (!(error instanceof Failure) || error.kind !== 'signed-out') return false;
-    this.windows = [];
+    this.#leaveWindows();
+    this.#failed = [];
     this.hush();
     this.home = null;
+    this.reason = 'This device was signed out. Sign in to go on.';
     this.stage = 'sign-in';
     return true;
   }
@@ -94,6 +120,7 @@ class Taska {
   async change(path: string, body: unknown, say: (changed: Changed) => string | null, focus?: (changed: Changed) => HTMLElement | null | undefined): Promise<Changed> {
     try {
       const changed = await post<Changed>(path, body);
+      this.typed = false;
       await glide(() => this.#show(changed.home), () => focus?.(changed));
       const text = say(changed);
       if (text && changed.undo) {
@@ -107,20 +134,41 @@ class Taska {
     }
   }
 
-  /** For buttons on the cards: when it fails you can try again. The same id makes sure it never counts twice. */
-  async attempt(work: () => Promise<unknown>): Promise<void> {
+  /** For buttons without a form. What fails is kept, so you can try all of it again. The same id makes sure it never counts twice. */
+  async attempt(name: string, work: () => Promise<unknown>): Promise<void> {
     try {
       await work();
     } catch (error) {
       if (!(error instanceof Failure)) throw error;
       if (error.kind === 'signed-out') return;
-      this.#steps = [];
-      this.#showToast({
-        text: error.kind === 'offline' ? 'Not saved. There is no connection with Taska.' : error.message,
-        ...(error.kind === 'offline' && { action: { label: 'Try again', run: () => { this.hush(); void this.attempt(work); } } }),
-      }, error.kind === 'offline' ? 60_000 : 8000);
-      if (error.kind === 'refused') void this.refresh();
+      if (error.kind === 'offline') {
+        this.#failed.push({ name, work });
+        this.#offerRetry();
+      } else {
+        this.note(`${name}: not saved. ${error.message}`);
+        void this.refresh();
+      }
     }
+  }
+
+  /** Whether something still has to be tried again. */
+  get unsaved(): boolean {
+    return this.#failed.length > 0;
+  }
+
+  #offerRetry(): void {
+    const names = [...new Set(this.#failed.map(({ name }) => name))];
+    this.#showToast({
+      text: `Not saved: ${names.join(', ')}. There is no connection with Taska.`,
+      action: {
+        label: 'Try again',
+        run: async () => {
+          const again = this.#failed.splice(0);
+          this.toast = null;
+          for (const { name, work } of again) await this.attempt(name, work);
+        },
+      },
+    });
   }
 
   /** The bar refills in place, and only once the server has saved it. A moment later the card moves on. */
@@ -128,10 +176,15 @@ class Taska {
     if (this.busy.has(task.id) || this.held.has(task.id)) return Promise.resolve();
     const id = newId();
     const earlier = when.ago !== undefined || when.day !== undefined;
-    return this.attempt(async () => {
+    const pressed = dayHere();
+    return this.attempt(task.name, async () => {
       this.busy = new Set(this.busy).add(task.id);
       try {
-        const changed = await post<Changed>(`/api/tasks/${task.id}/done`, { id, ...when });
+        const changed = await post<Changed>(`/api/tasks/${task.id}/done`, {
+          id,
+          // When it only gets through the next day, it still counts for the day you pressed Done.
+          ...(when.day !== undefined ? { day: when.day } : { ago: (when.ago ?? 0) + dayHere() - pressed }),
+        });
         const now = changed.home.tasks.find((entry) => entry.id === task.id)!;
         if (changed.already) {
           this.#show(changed.home);
@@ -143,7 +196,9 @@ class Taska {
         this.held = new Map(this.held).set(task.id, this.held.get(task.id) ?? this.task(task.id) ?? task);
         this.#show(changed.home);
         if (changed.undo) {
-          this.#steps.push({ text: `${now.name}: ${leftText(now.left).toLowerCase()}`, ticket: changed.undo, taskId: task.id });
+          // A day before the last time only ends up in the history.
+          const text = earlier && now.left === task.left ? 'added to the history' : leftText(now.left).toLowerCase();
+          this.#steps.push({ text: `${now.name}: ${text}`, ticket: changed.undo, taskId: task.id });
           this.#offerUndo();
         }
         clearTimeout(this.#holdTimer);
@@ -160,6 +215,10 @@ class Taska {
   }
 
   #release(): void {
+    if (this.pressing) {
+      this.#holdTimer = window.setTimeout(() => this.#release(), 200);
+      return;
+    }
     const soon = [...document.querySelectorAll<HTMLElement>('[data-soon] [data-do]')];
     const at = soon.indexOf(document.activeElement as HTMLElement);
     const own = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('[data-card]')?.dataset.card;
@@ -172,46 +231,59 @@ class Taska {
     });
   }
 
-  pause = (task: Task) => this.attempt(() => this.change(`/api/tasks/${task.id}/pause`, {}, () => `${task.name}: paused`, () => cardButton(task.id)));
-  resume = (task: Task) => this.attempt(() => this.change(`/api/tasks/${task.id}/resume`, {}, ({ home }) => `${task.name}: ${leftText(home.tasks.find(({ id }) => id === task.id)?.left ?? 0).toLowerCase()}`, () => cardButton(task.id)));
+  pause = (task: Task) => this.attempt(task.name, () => this.change(`/api/tasks/${task.id}/pause`, {}, () => `${task.name}: paused`, () => cardButton(task.id)));
+  resume = (task: Task) => this.attempt(task.name, () => this.change(`/api/tasks/${task.id}/resume`, {}, ({ home }) => `${task.name}: ${leftText(home.tasks.find(({ id }) => id === task.id)?.left ?? 0).toLowerCase()}`, () => cardButton(task.id)));
 
   /* ---- messages at the bottom ---- */
 
   /** Every step can be undone, one by one. The text always names the change that Undo takes back. */
   #offerUndo(): void {
+    // What was not saved is more important, and stays until you have dealt with it.
+    if (this.#failed.length) return;
     const step = this.#steps.at(-1)!;
-    this.#showToast({ text: step.text, action: { label: 'Undo', run: () => void this.#undo() } }, 8000);
-    this.spoken = `${step.text}. Undo is available.`;
+    this.#showToast({ text: step.text, action: { label: 'Undo', run: () => this.undo() } }, 10_000);
+    this.say(`${step.text}. Press Control Z to undo.`);
   }
 
-  async #undo(): Promise<void> {
-    const step = this.#steps.at(-1);
-    if (!step) return this.hush();
+  /** Also Ctrl+Z. The second half of a double tap doesn't take back one more. */
+  undo = async (): Promise<void> => {
+    const now = performance.now();
+    if (this.#undoing || now - this.#lastUndo < 400 || this.#failed.length) return;
+    const step = this.#steps.pop();
+    if (!step) return;
+    this.#lastUndo = now;
+    this.#undoing = true;
     clearTimeout(this.#toastTimer);
     try {
       const { home } = await post<Changed>('/api/undo', { ticket: step.ticket });
-      this.#steps.pop();
       clearTimeout(this.#holdTimer);
       await glide(() => { this.held = new Map(); this.#show(home); }, () => (step.taskId ? cardButton(step.taskId) : null));
       if (this.#steps.length) this.#offerUndo();
       else this.hush();
-      this.spoken = 'Undone.';
+      this.say(`Undone: ${step.text}`);
     } catch (error) {
       if (this.signedOut(error)) return;
-      if ((error as Failure).kind === 'offline') this.#showToast({ text: 'Not undone. There is no connection with Taska.', action: { label: 'Try again', run: () => void this.#undo() } }, 60_000);
-      else this.note((error as Error).message);
+      if ((error as Failure).kind === 'offline') {
+        this.#steps.push(step);
+        this.#showToast({ text: `Not undone: ${step.text}. There is no connection with Taska.`, action: { label: 'Try again', run: () => this.undo() } });
+      } else this.note((error as Error).message);
+    } finally {
+      this.#undoing = false;
     }
-  }
+  };
 
   note(text: string): void {
     this.#steps = [];
-    this.#showToast({ text }, 5000);
+    if (this.#failed.length) return;
+    this.#showToast({ text }, 6000);
   }
 
-  #showToast(toast: Toast, time: number): void {
+  /** Without a time it stays until you do something with it. */
+  #showToast(toast: Toast, time?: number): void {
     clearTimeout(this.#toastTimer);
     this.toast = toast;
-    this.spoken = toast.text;
+    this.say(toast.text);
+    if (time === undefined) return;
     const hide = () => {
       if (document.querySelector('.toast:is(:hover, :focus-within)')) this.#toastTimer = window.setTimeout(hide, 2000);
       else this.hush();
@@ -220,35 +292,100 @@ class Taska {
   }
 
   hush(): void {
+    this.#steps = [];
+    if (this.#failed.length) return;
     clearTimeout(this.#toastTimer);
     this.toast = null;
-    this.#steps = [];
+  }
+
+  /** Empties it first, because a screen reader stays silent when the text is the same as before. */
+  #sayTimer = 0;
+  say(text: string): void {
+    this.spoken = '';
+    clearTimeout(this.#sayTimer);
+    this.#sayTimer = window.setTimeout(() => { this.spoken = text; }, 60);
   }
 
   /* ---- windows ---- */
 
-  open(win: Win): void {
-    if (win.kind === 'task' && this.held.has(win.id)) return;
+  /** Every window has its own step in the history of the browser, so its Back button closes one instead of leaving Taska. */
+  open(...windows: Win[]): void {
+    const [first] = windows;
+    if (first?.kind === 'task' && this.held.has(first.id)) return;
+    if (this.#goingBack) {
+      this.#waiting = windows;
+      return;
+    }
     this.hush();
     this.#from = document.activeElement;
-    this.windows = [win];
+    for (const win of windows) this.next(win);
   }
-  next = (win: Win): void => { this.windows = [...this.windows, win]; };
-  back = (): void => { if (this.windows.length > 1) this.windows = this.windows.slice(0, -1); else this.close(); };
+  next = (win: Win): void => {
+    history.pushState({ depth: this.windows.length + 1 }, '');
+    this.windows = [...this.windows, win];
+  };
+
+  /** One window back. What you typed isn't thrown away without asking. */
+  back = (): void => this.#leave(() => history.back());
+  /** Closes all of them. */
+  dismiss = (): void => this.#leave(() => this.close());
+
+  #leave(go: () => void): void {
+    if (this.typed) this.leaving = () => { this.typed = false; this.leaving = null; go(); };
+    else go();
+  }
+
+  #leaveWindows(): void {
+    this.typed = false;
+    this.leaving = null;
+    this.windows = [];
+    const depth = history.state?.depth ?? 0;
+    if (!depth) return;
+    this.#goingBack = true;
+    history.go(-depth);
+    // In case the browser never answers.
+    setTimeout(() => this.#arrived(), 500);
+  }
+  #arrived(): void {
+    if (!this.#goingBack) return;
+    this.#goingBack = false;
+    const windows = this.#waiting;
+    this.#waiting = null;
+    if (windows) this.open(...windows);
+  }
+
+  /** The browser went back or forward. */
+  travelled(): void {
+    if (this.#goingBack) return this.#arrived();
+    const depth = history.state?.depth ?? 0;
+    const steps = this.windows.length - depth;
+    if (steps <= 0) return;
+    if (this.typed) {
+      // Stay where you are, and ask first.
+      history.go(steps);
+      this.#leave(() => history.go(-steps));
+    } else if (depth) this.windows = this.windows.slice(0, depth);
+    else this.close();
+  }
+
   /** The focus goes back to where it was, or to what you name. */
   close = (focus?: () => HTMLElement | null): void => {
     if (!this.windows.length) return;
     const [first] = this.windows;
-    this.windows = [];
+    this.#leaveWindows();
     void tick().then(() => {
       const from = this.#from?.isConnected ? (this.#from as HTMLElement) : first && 'id' in first ? cardButton(first.id) : null;
-      (focus?.() ?? from)?.focus({ preventScroll: !focus });
+      (focus?.() ?? from ?? document.querySelector('main'))?.focus({ preventScroll: true });
     });
-    this.resting = true;
-    clearTimeout(this.#restTimer);
-    this.#restTimer = window.setTimeout(() => { this.resting = false; }, 400);
+    this.rest(400);
     void this.refresh();
   };
+
+  rest(time: number): void {
+    this.resting = true;
+    clearTimeout(this.#restTimer);
+    this.#restTimer = window.setTimeout(() => { this.resting = false; }, time);
+  }
 
   /* ---- how you look at it, remembered on this device ---- */
 
@@ -267,19 +404,34 @@ export const cardButton = (id: string) => document.querySelector<HTMLElement>(`[
 /** Changes the cards and lets them glide to their new place. Focus goes along. */
 async function glide(change: () => void, focus?: () => HTMLElement | null | undefined): Promise<void> {
   const cards = () => [...document.querySelectorAll<HTMLElement>('[data-card]')];
-  const old = new Map(cards().map((card) => [card.dataset.card!, card.getBoundingClientRect()]));
+  const before = cards();
+  const old = new Map(before.map((card) => [card.dataset.card!, card.getBoundingClientRect()]));
   const active = document.activeElement as HTMLElement | null;
-  const inCard = active?.closest<HTMLElement>('[data-card]')?.dataset.card;
+  const own = active?.closest<HTMLElement>('[data-card]');
+  const id = own?.dataset.card;
+  const at = own ? before.indexOf(own) : -1;
   const onDo = active?.matches('[data-do]') ?? false;
   change();
   await tick();
+
+  const now = cards();
+  const windowOpen = !!document.querySelector('dialog[open]');
   const target = focus?.();
-  if (target && !document.querySelector('dialog[open]')) target.focus();
-  else if (inCard && !document.activeElement?.closest('[data-card], dialog')) {
-    document.querySelector<HTMLElement>(`[data-card="${inCard}"] ${onDo ? '[data-do]' : '.open'}`)?.focus({ preventScroll: true });
-  }
+  if (target) {
+    // Before the cards start to glide: a browser takes a card that is on its way for one that is in view.
+    target.scrollIntoView({ block: 'nearest' });
+    if (!windowOpen) target.focus({ preventScroll: true });
+  } else if (id && !windowOpen && !document.activeElement?.closest('[data-card]')) {
+    // The card moved to another list, or it is gone and the one after it takes over.
+    const card = now.find((entry) => entry.dataset.card === id);
+    (card?.querySelector<HTMLElement>(onDo ? '[data-do]' : '.open') ?? now[Math.min(at, now.length - 1)]?.querySelector<HTMLElement>('.open') ?? document.querySelector('main'))?.focus({ preventScroll: true });
+  } else if (active && !active.isConnected && !windowOpen) document.querySelector('main')?.focus({ preventScroll: true });
+
+  const moves = now.map((card) => ({ card, from: old.get(card.dataset.card!), to: card.getBoundingClientRect() }));
+  const moved = moves.some(({ from, to }) => !from || from.left !== to.left || from.top !== to.top) || now.length !== before.length;
+  // Someone tapping along would otherwise hit the card that just slid under their finger.
+  if (old.size && moved) taska.rest(450);
   if (!old.size || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  const moves = cards().map((card) => ({ card, from: old.get(card.dataset.card!), to: card.getBoundingClientRect() }));
   for (const { card, from, to } of moves) {
     if (!from) card.animate([{ opacity: 0, transform: 'scale(.94)' }, {}], { duration: 260, easing: 'ease-out' });
     else if (from.left !== to.left || from.top !== to.top) {

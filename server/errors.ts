@@ -24,7 +24,7 @@ export function readText(body: Body, key: string, max: number, empty?: string, l
   if (typeof value !== 'string') throw new Refused(400, 'Taska did not understand that request.', key);
   const text = value.replace(/\r\n?/g, '\n').replace(CONTROL, ' ').trim();
   if (!text && empty) throw new Refused(400, empty, key);
-  if (text.length > max) throw new Refused(400, `Keep the ${label} under ${max} characters.`, key);
+  if (text.length > max) throw new Refused(400, `Keep the ${label} to ${max} characters.`, key);
   return text;
 }
 

@@ -1,15 +1,15 @@
-import { backup, DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
 import { closeSync, copyFileSync, existsSync, fsyncSync, openSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { Clock } from './clock.ts';
 import type { Config } from './config.ts';
 import { isTaskaDatabase, openDatabase, prepareFolder, schemaVersion, StartupError, verify } from './db.ts';
 
-/** `daily` ones are thinned out over time. The others are made just before something big happens. */
-export type Kind = 'daily' | 'before-update' | 'before-import' | 'before-restore';
+/** `daily` ones are thinned out over time. You make `manual` ones yourself, and the others come just before something big happens. */
+export type Kind = 'daily' | 'manual' | 'before-update' | 'before-import' | 'before-restore';
 export type Backup = { name: string; at: Temporal.Instant; kind: Kind; version: number };
 
-const NAME = /^taska-(\d{4}-\d{2}-\d{2})T(\d{2})(\d{2})(\d{2})Z-(daily|before-update|before-import|before-restore)-v(\d+)\.db$/;
+const NAME = /^taska-(\d{4}-\d{2}-\d{2})T(\d{2})(\d{2})(\d{2})Z-(daily|manual|before-update|before-import|before-restore)-v(\d+)\.db$/;
 const KEEP_DAILY = 7;
 const KEEP_WEEKLY = 4;
 const KEEP_OTHER = 5;
@@ -58,10 +58,11 @@ function flush(path: string): void {
 }
 
 /** Only a complete, checked file ever gets its real name. */
-async function place(folder: string, name: string, write: (path: string) => unknown): Promise<void> {
+function place(folder: string, name: string, write: (path: string) => void): void {
   const part = join(folder, `${name}.part`);
+  rmSync(part, { force: true });
   try {
-    await write(part);
+    write(part);
     checkBackup(part);
     flush(part);
     renameSync(part, join(folder, name));
@@ -70,28 +71,40 @@ async function place(folder: string, name: string, write: (path: string) => unkn
   }
 }
 
+type Where = Pick<Config, 'dataDir' | 'backupDir'>;
 export type BackupResult = { name: string; secondError: string | null };
 
-export async function makeBackup(db: DatabaseSync, config: Pick<Config, 'dataDir' | 'backupDir'>, kind: Kind, clock: Clock): Promise<BackupResult> {
+/**
+ * Nothing else happens while this runs, so what comes right after it, such as an import, can't wipe a
+ * change that isn't in the backup. `protect` is the name of a backup that must not be thinned out now.
+ */
+export function makeBackup(db: DatabaseSync, config: Where, kind: Kind, clock: Clock, protect?: string): BackupResult {
   const folder = backupFolder(config);
   prepareFolder(folder, 'backup folder');
-  const stamp = clock().round('second').toString().replaceAll(':', '');
-  const name = `taska-${stamp}-${kind}-v${schemaVersion(db)}.db`;
-  await place(folder, name, (path) => backup(db, path));
-  thinOut(folder);
+  let at = clock().round('second');
+  const nameAt = () => `taska-${at.toString().replaceAll(':', '')}-${kind}-v${schemaVersion(db)}.db`;
+  // Two in one second: never put one over the other.
+  while ([folder, config.backupDir].some((place) => place && existsSync(join(place, nameAt())))) at = at.add({ seconds: 1 });
+  const name = nameAt();
+  place(folder, name, (path) => { db.prepare('VACUUM INTO ?').run(path); });
+  thinOut(folder, [name, protect]);
   clearLeftovers(folder);
+  return { name, secondError: copyToSecond(config, name, protect) };
+}
 
-  let secondError: string | null = null;
-  if (config.backupDir) {
-    try {
-      prepareFolder(config.backupDir, 'second backup location');
-      await place(config.backupDir, name, (path) => copyFileSync(join(folder, name), path));
-      thinOut(config.backupDir);
-    } catch (error) {
-      secondError = (error as Error).message;
-    }
+/** Returns what went wrong, because a broken second disk must not stop the first backup. */
+export function copyToSecond(config: Where, name: string | undefined, protect?: string): string | null {
+  const { backupDir } = config;
+  if (!backupDir) return null;
+  try {
+    prepareFolder(backupDir, 'second backup location');
+    if (name && !existsSync(join(backupDir, name))) place(backupDir, name, (path) => copyFileSync(join(backupFolder(config), name), path));
+    thinOut(backupDir, [name, protect]);
+    clearLeftovers(backupDir);
+    return null;
+  } catch (error) {
+    return (error as Error).message;
   }
-  return { name, secondError };
 }
 
 /** Which backups may go: 7 daily and 4 weekly stay, and every one from before an update. */
@@ -111,14 +124,14 @@ export function expendable(backups: Backup[]): Backup[] {
       keep.add(entry);
     }
   }
-  for (const kind of ['before-import', 'before-restore']) {
+  for (const kind of ['manual', 'before-import', 'before-restore']) {
     backups.filter((entry) => entry.kind === kind).slice(0, KEEP_OTHER).forEach((entry) => keep.add(entry));
   }
   return backups.filter((entry) => entry.kind !== 'before-update' && !keep.has(entry));
 }
 
-function thinOut(folder: string): void {
-  for (const { name } of expendable(listBackups(folder))) rmSync(join(folder, name), { force: true });
+function thinOut(folder: string, protect: (string | undefined)[]): void {
+  for (const { name } of expendable(listBackups(folder))) if (!protect.includes(name)) rmSync(join(folder, name), { force: true });
 }
 
 /** Half-written files from a backup that was cut off by a power failure. */
@@ -129,11 +142,23 @@ function clearLeftovers(folder: string): void {
   }
 }
 
-/** Finds a backup by name in either location. Never follows a path that was typed in. */
-export function findBackup(config: Pick<Config, 'dataDir' | 'backupDir'>, name: string): string {
+/** Finds a backup by name, in one or both locations. Never follows a path that was typed in. */
+export function findBackup(config: Where, name: string): string[] {
   if (basename(name) !== name || !parse(name)) throw new StartupError(`"${name}" is not the name of a backup.`);
+  const found = [backupFolder(config), config.backupDir].filter((folder) => folder !== null).map((folder) => join(folder, name)).filter((path) => existsSync(path));
+  if (!found.length) throw new StartupError(`There is no backup called ${name}.`);
+  return found;
+}
+
+/** Every backup that can be found, newest first. */
+export function allBackups(config: Where): Backup[] {
+  const found = new Map<string, Backup>();
   for (const folder of [backupFolder(config), config.backupDir]) {
-    if (folder && existsSync(join(folder, name))) return join(folder, name);
+    try {
+      if (folder) for (const entry of listBackups(folder)) found.set(entry.name, entry);
+    } catch {
+      // A second disk that can't be read must not get in the way.
+    }
   }
-  throw new StartupError(`There is no backup called ${name}.`);
+  return [...found.values()].sort((a, b) => Temporal.Instant.compare(b.at, a.at));
 }

@@ -5,7 +5,7 @@
   import { taska } from './lib/taska.svelte.ts';
 
   // The link in the log carries the code behind a #, a part that browsers never send along.
-  let code = $state(decodeURIComponent(location.hash.slice(1)));
+  let code = $state(location.hash.slice(1));
   let password = $state('');
   let visible = $state(false);
   let timeZone = $state(Intl.DateTimeFormat().resolvedOptions().timeZone);
@@ -18,9 +18,8 @@
   }
 </script>
 
-<svelte:head><title>Welcome to Taska</title></svelte:head>
 <div class="door">
-  <div class="logo">taska</div>
+  <h1 class="logo">taska</h1>
   <Form {save} label="Start" wide>
     {#snippet children(wrong)}
       <p>Welcome. Choose a password for everyone at home.</p>

@@ -21,6 +21,7 @@
   }
 </script>
 
+<p class="help">{task?.name}</p>
 <div class="chips">
   {#each [1, 2, 3, 7] as ago (ago)}
     <button class="chip" onclick={() => save({ ago })}>{ago === 7 ? '1 week' : amount(ago)}</button>

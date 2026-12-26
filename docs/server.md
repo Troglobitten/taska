@@ -36,7 +36,7 @@ Over HTTPS your phone can also open Taska like a real app, without the address b
 
 ## Backups
 
-Taska makes a backup every day. It keeps 7 daily ones, 4 weekly ones and every one from before an update. Each is opened and checked before an old one is removed.
+Taska makes a backup every day. It keeps 7 daily ones, 4 weekly ones and every one from before an update. Of the ones you make yourself, and the ones from before an import or a restore, it keeps the last 5. Each is opened and checked before an old one is removed.
 
 They are in the folder `backups` inside the data folder. If that disk breaks, they are gone too, so give them a second place:
 

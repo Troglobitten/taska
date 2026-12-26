@@ -12,9 +12,10 @@
 </script>
 
 <div class="door">
-  <div class="logo">taska</div>
+  <h1 class="logo">taska</h1>
   <Form {save} label="Sign in" wide>
     {#snippet children(wrong)}
+      {#if taska.reason}<p>{taska.reason}</p>{/if}
       <input class="vh" name="username" value="taska" autocomplete="username" tabindex="-1" aria-hidden="true" readonly />
       <Field label="Password" id="password" names={['password']} {wrong}>
         {#snippet children(marks)}<input class="t" id="password" name="password" type="password" bind:value={password} autocomplete="current-password" {@attach (input: HTMLElement) => input.focus()} {...marks('password')} />{/snippet}

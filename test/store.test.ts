@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import type { Changed, Home } from '../shared/api.ts';
+import { backupFolder, listBackups } from '../server/backups.ts';
+import { openDatabase } from '../server/db.ts';
 import { newId } from '../server/store.ts';
 import { editOf, find, startTaska } from './helpers.ts';
 
@@ -147,6 +150,34 @@ test('several steps are undone one after the other', async () => {
   assert.equal((await taska.phone.get('/api/trash')).body.length, 1);
 });
 
+test('adding again after a lost answer takes over what you corrected', async () => {
+  using taska = await startTaska();
+  const add = { id: newId(), name: 'Vacum', every: 1, unit: 'w', left: 1, groupId: null };
+  await taska.phone.post('/api/tasks', add);
+  await taska.phone.post('/api/tasks', { ...add, name: 'Vacuum', every: 2 });
+  const { tasks } = (await taska.phone.get('/api/home')).body as Home;
+  assert.deepEqual(tasks.map(({ name, every }) => [name, every]), [['Vacuum', 2]]);
+  // Someone already did it: then nothing is replaced.
+  await taska.done(add.id);
+  assert.equal((await taska.phone.post('/api/tasks', { ...add, name: 'Other' })).status, 409);
+  assert.equal((await taska.task('Vacuum')).hasHistory, true);
+});
+
+test('undoing something new keeps what someone else did with it', async () => {
+  using taska = await startTaska();
+  const mine = (await taska.phone.post('/api/tasks', { id: newId(), name: 'A', every: 1, unit: 'w', left: 1, newGroup: 'Kitchen' })).body;
+  const task = await taska.task('A');
+  await taska.phone.post(`/api/tasks/${task.id}`, { ...editOf(task), notes: 'Theirs' });
+  const group = mine.home.groups[0].id;
+  const renamed = (await taska.phone.post(`/api/groups/${group}`, { name: 'Bathroom' })).body;
+  await taska.phone.post(`/api/groups/${group}`, { name: 'Shower' });
+  assert.equal((await taska.phone.post('/api/undo', { ticket: renamed.undo })).status, 409);
+  assert.equal((await taska.phone.get('/api/home')).body.groups[0].name, 'Shower');
+  assert.equal((await taska.phone.post('/api/undo', { ticket: mine.undo })).body.home.trash, 1);
+  await taska.phone.post(`/api/tasks/${task.id}/restore`);
+  assert.equal((await taska.task('A')).notes, 'Theirs');
+});
+
 test('undo never undoes the work of someone else', async () => {
   using taska = await startTaska();
   const task = await taska.add('A');
@@ -225,6 +256,36 @@ test('export, import and export again give the same', async () => {
   const sorted = (home: Home) => home.tasks.map(({ version: _, ...task }) => task).sort((a, b) => a.id.localeCompare(b.id));
   assert.deepEqual(sorted(body.home), sorted(before));
   assert.deepEqual({ ...(await other.phone.get('/api/export')).body, exportedAt: 0 }, { ...file, exportedAt: 0 });
+});
+
+test('what another device saves during an import is never lost', async () => {
+  using taska = await startTaska();
+  await taska.add('Stays');
+  const file = (await taska.phone.get('/api/export')).body;
+  for (let round = 0; round < 5; round++) {
+    const names = Array.from({ length: 12 }, (_, i) => `Round ${round} number ${i}`);
+    const add = (name: string) => taska.phone.post('/api/tasks', { id: newId(), name, every: 1, unit: 'w', left: 1, groupId: null });
+    const answers = await Promise.all([...names.slice(0, 6).map(add), taska.phone.post('/api/import', file), ...names.slice(6).map(add)]);
+    assert.ok(answers.every(({ status }) => status === 200));
+    const now = new Set(((await taska.phone.get('/api/home')).body as Home).tasks.map(({ name }) => name));
+    const [backup] = listBackups(backupFolder(taska.config)).filter(({ kind }) => kind === 'before-import');
+    const saved = openDatabase(join(backupFolder(taska.config), backup!.name), { readOnly: true });
+    for (const { name } of saved.prepare('SELECT name FROM tasks').all()) now.add(name as string);
+    saved.close();
+    for (const name of names) assert.ok(now.has(name), `${name} is gone`);
+  }
+});
+
+test('your own export still fits after travelling west', async () => {
+  using taska = await startTaska({ at: '2026-12-26T12:00' });
+  await taska.phone.post('/api/settings/time-zone', { timeZone: 'Pacific/Kiritimati' });
+  const task = await taska.add('Plants', 1, 'w');
+  await taska.done(task.id);
+  await taska.phone.post(`/api/tasks/${task.id}/pause`);
+  await taska.phone.post('/api/settings/time-zone', { timeZone: 'Pacific/Pago_Pago' });
+  const file = (await taska.phone.get('/api/export')).body;
+  const { status, body } = await taska.phone.post('/api/import', file);
+  assert.equal(status, 200, body.error);
 });
 
 test('a wrong import changes nothing', async () => {

@@ -12,7 +12,7 @@ import { gzipSync } from 'node:zlib';
 import type { Changed, Home, Notice, Problem, Session, SettingsPage } from '../shared/api.ts';
 import { toIso } from '../shared/time.ts';
 import { checkNewPassword, deviceName, Guard, hashPassword, makeSetupCode, matchesPassword, matchesSetupCode, readDevice, Sessions, SESSION_DAYS, setPassword, signDevice, TooFast } from './auth.ts';
-import { backupFolder, listBackups, makeBackup } from './backups.ts';
+import { backupFolder, copyToSecond, listBackups, makeBackup } from './backups.ts';
 import { isTimeZone, type Clock } from './clock.ts';
 import { VERSION, type Config } from './config.ts';
 import { asBody, readLine, readText, Refused } from './errors.ts';
@@ -91,7 +91,7 @@ export function createApp({ db, config, clock, send, remote, webDir, log = () =>
   const who = (c: Context) => {
     const { secure, ip } = origin(c);
     const device = readDevice(getCookie(c, names(secure).device), readSettings(db).secret);
-    return device ? `device ${device}` : `address ${ip}`;
+    return device ? `device ${device}` : `address ${homeNetwork(ip)}`;
   };
   const currentSession = (c: Context) => {
     const { secure } = origin(c);
@@ -130,6 +130,8 @@ export function createApp({ db, config, clock, send, remote, webDir, log = () =>
     if (!password) throw new Refused(409, 'Taska has no password yet. Reload this page.');
     const typed = typeof body.password === 'string' ? body.password.slice(0, 1000) : '';
     if (!(await guard.attempt(who(c), async () => (await matchesPassword(typed, password)) || null))) throw new Refused(401, 'That is not the password.', 'password');
+    // Checking takes a moment. If the password was changed meanwhile, this one is the old one.
+    if (readSettings(db).password !== password) throw new Refused(401, 'The password was just changed. Use the new one.', 'password');
     signIn(c);
     return c.json<Session>({ stage: 'ready' });
   });
@@ -155,7 +157,8 @@ export function createApp({ db, config, clock, send, remote, webDir, log = () =>
     const settings = readSettings(db);
     const now = clock();
     const found: Notice[] = [];
-    const newest = listBackups(backupFolder(config))[0]?.at;
+    // One that seems to come from the future says nothing: the clock was wrong when it was made.
+    const newest = listBackups(backupFolder(config)).find(({ at }) => now.since(at).total('hours') > -1)?.at;
     if (!newest || now.since(newest).total('hours') > 48) {
       found.push({ id: 'backup', text: `${newest ? 'The last good backup is more than two days old' : 'There is no good backup yet'}${settings.backupError ? `: ${settings.backupError}` : '.'}` });
     }
@@ -165,7 +168,7 @@ export function createApp({ db, config, clock, send, remote, webDir, log = () =>
   };
   const home = (): Home => {
     const today = store.today();
-    return { today: toIso(today), tasks: store.tasks(today), groups: store.groups(), notices: notices(), trash: store.trash().length, version: VERSION };
+    return { today: toIso(today), tasks: store.tasks(today), groups: store.groups(), notices: notices(), trash: store.trash().length, version: VERSION, connected: readSettings(db).ntfy !== null };
   };
   const answer = (c: Context, work: () => Change) => {
     const { ticket, taskId, already } = store.change(work);
@@ -232,7 +235,7 @@ export function createApp({ db, config, clock, send, remote, webDir, log = () =>
   app.post('/api/settings/time-zone', async (c) => {
     const timeZone = readLine(await read(c), 'timeZone', 64);
     if (!isTimeZone(timeZone)) throw new Refused(400, 'Taska does not know this time zone.', 'timeZone');
-    writeSettings(db, { timeZone, messagesFrom: clock().toString() });
+    writeSettings(db, { timeZone, messagesFrom: clock().toString(), dailyHandled: null });
     return c.json(settingsPage(c));
   });
 
@@ -242,7 +245,9 @@ export function createApp({ db, config, clock, send, remote, webDir, log = () =>
     const current = typeof body.current === 'string' ? body.current.slice(0, 1000) : '';
     const wanted = checkNewPassword(body.password);
     if (!(await guard.attempt(who(c), async () => (await matchesPassword(current, password ?? '')) || null))) throw new Refused(400, 'That is not the current password.', 'current');
-    setPassword(db, await hashPassword(wanted), c.get('session'));
+    const hash = await hashPassword(wanted);
+    if (readSettings(db).password !== password) throw new Refused(409, 'The password was just changed on another device. Nothing was changed here.');
+    setPassword(db, hash, c.get('session'));
     return c.json(settingsPage(c));
   });
 
@@ -251,20 +256,27 @@ export function createApp({ db, config, clock, send, remote, webDir, log = () =>
     return c.json(settingsPage(c));
   });
 
-  const runBackup = async (kind: 'daily' | 'before-import') => {
-    const { secondError } = await makeBackup(db, config, kind, clock);
+  const noteSecond = (secondError: string | null) => {
     if (secondError) log(`The backup to the second location failed: ${secondError}`);
-    writeSettings(db, { backupError: null, secondBackupError: secondError });
+    writeSettings(db, { secondBackupError: secondError });
   };
+  const runBackup = (kind: 'daily' | 'before-import') => {
+    const { secondError } = makeBackup(db, config, kind, clock);
+    writeSettings(db, { backupError: null });
+    noteSecond(secondError);
+  };
+  /** At the start, so you hear right away that the second location doesn't work, not after the next backup. */
+  const checkSecondBackup = () => noteSecond(copyToSecond(config, listBackups(backupFolder(config))[0]?.name));
 
   app.get('/api/export', (c) => {
     c.header('content-disposition', `attachment; filename="taska-${toIso(store.today())}.json"`);
     return c.body(JSON.stringify(exportAll(db, clock), null, 2), 200, { 'content-type': 'application/json' });
   });
   app.post('/api/import', async (c) => {
-    const file = readFile(await read(c), store.today());
+    const file = readFile(await read(c), clock);
+    // From here on nothing waits, so a change by another device comes before the backup or after the import.
     try {
-      await runBackup('before-import');
+      runBackup('before-import');
     } catch (error) {
       throw new Refused(409, `Nothing was changed, because the backup beforehand failed: ${(error as Error).message}`);
     }
@@ -287,7 +299,7 @@ export function createApp({ db, config, clock, send, remote, webDir, log = () =>
     return c.json<Problem>({ error: 'Something went wrong on the server, so nothing was changed. The log says more.' }, 500);
   });
 
-  return { app, store, messenger, setupCode, runBackup };
+  return { app, store, messenger, setupCode, runBackup, checkSecondBackup };
 }
 
 /* ---- which address is used, and by whom ---- */
@@ -319,6 +331,16 @@ function makeOrigin(config: Config, remote: Remote) {
     const expected = config.baseUrl ?? URL.parse(`${scheme}://${c.req.header('host')}`)?.origin ?? '';
     return { ip, expected, secure: expected.startsWith('https:') };
   };
+}
+
+/** With IPv6 every home has a huge number of addresses, so everyone in the same network counts as one. */
+export function homeNetwork(ip: string): string {
+  if (isIP(ip) !== 6) return ip;
+  const [head = '', tail] = ip.split('%')[0]!.split('::');
+  const left = head ? head.split(':') : [];
+  const right = tail ? tail.split(':') : [];
+  const parts = tail === undefined ? left : [...left, ...Array<string>(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
+  return `${parts.slice(0, 4).map((part) => parseInt(part, 16).toString(16)).join(':')}::/64`;
 }
 
 function wrongAddress(from: string, expected: string, config: Config): string {

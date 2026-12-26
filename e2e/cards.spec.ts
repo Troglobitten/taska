@@ -32,6 +32,8 @@ test('several quick ones after each other are all saved and undone one by one', 
   await expect(page.getByText('Nothing needs doing right now.')).toBeVisible();
   for (const text of ['Descale the kettle: 9 weeks left', 'Water the plants: 7 days left', 'Change bed sheets: 4 weeks left']) {
     await expect(toast(page)).toContainText(text);
+    // Faster than this counts as a double tap.
+    await page.waitForTimeout(450);
     await toast(page).getByRole('button', { name: 'Undo' }).click();
   }
   await expect.poll(() => names(page, 'About now')).toEqual(['Change bed sheets', 'Water the plants', 'Descale the kettle']);
@@ -126,7 +128,7 @@ test('cards or list, by time or by group, remembered on this device', async ({ p
 test('without a connection nothing pretends to be saved, and trying again counts once', async ({ page, taska }) => {
   await page.route('**/api/tasks/**', async (route) => { await route.fetch(); await route.abort(); });
   await card(page, 'Water the plants').locator('[data-do]').click();
-  await expect(toast(page)).toContainText('Not saved. There is no connection with Taska.');
+  await expect(toast(page)).toContainText('Not saved: Water the plants. There is no connection with Taska.');
   await expect(card(page, 'Water the plants').locator('.open span')).toHaveText('1 day overdue');
   await page.unroute('**/api/tasks/**');
   await toast(page).getByRole('button', { name: 'Try again' }).click();

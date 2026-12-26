@@ -1,7 +1,7 @@
 <script lang="ts">
   import Form from '../lib/Form.svelte';
   import { Failure } from '../lib/api.ts';
-  import { dateText, plural } from '../lib/look.ts';
+  import { dateText, plural, takeFocus } from '../lib/look.ts';
   import { settings } from '../lib/settings.svelte.ts';
   import { taska } from '../lib/taska.svelte.ts';
 
@@ -33,18 +33,15 @@
   }
 </script>
 
-{#snippet chooser()}
-  <div class="f"><label for="file">A file you exported from Taska</label><input class="t" type="file" id="file" accept=".json,application/json" data-first onchange={({ currentTarget }) => pick(currentTarget)} /></div>
-{/snippet}
-
+<div class="f">
+  <label for="file">A file you exported from Taska</label>
+  <input class="t" type="file" id="file" accept=".json,application/json" data-first onchange={({ currentTarget }) => pick(currentTarget)} />
+  {#if wrong}<p class="err" role="alert">{wrong}</p>{/if}
+</div>
 {#if file}
   <Form {save} label="Replace everything" busyLabel="Importing…">
     {#snippet children()}
-      {@render chooser()}
-      <p>This file{date} has {plural(file?.tasks?.length ?? 0, 'task')}. It replaces everything you have now ({plural((taska.home?.tasks.length ?? 0) + (taska.home?.trash ?? 0), 'task')}). Taska makes a backup first.</p>
+      <p {@attach takeFocus}>This file{date} has {plural(file?.tasks?.length ?? 0, 'task')}. It replaces everything you have now ({plural((taska.home?.tasks.length ?? 0) + (taska.home?.trash ?? 0), 'task')}). Taska makes a backup first.</p>
     {/snippet}
   </Form>
-{:else}
-  {@render chooser()}
-  {#if wrong}<p class="err" role="alert">{wrong}</p>{/if}
 {/if}

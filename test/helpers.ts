@@ -48,15 +48,19 @@ export async function startTaska(options: { at?: string; config?: Partial<Config
   const db = await freshDatabase(temp.dir, clock.today());
   const config = configFor(temp.dir, options.config);
   const sent: Message[] = [];
-  const ntfy = { fails: null as string | null };
-  const send: Send = async (_, message) => {
-    if (ntfy.fails) throw new Error(ntfy.fails);
+  const ntfy = { fails: null as string | null, topics: [] as string[], /** What happens while a message is on its way. */ meanwhile: null as (() => unknown) | null };
+  const send: Send = async ({ topic }, message) => {
+    const { fails, meanwhile } = ntfy;
+    ntfy.meanwhile = null;
+    await meanwhile?.();
+    if (fails) throw new Error(fails);
     sent.push(message);
+    ntfy.topics.push(topic);
   };
   const remote = { address: '192.168.1.20' };
   const logs: string[] = [];
   const taska = createApp({ db, config, clock, send, remote: () => remote.address, log: (text) => logs.push(text) });
-  await taska.runBackup('daily');
+  taska.runBackup('daily');
 
   const browser = (origin = 'http://taska.test:8275') => {
     const cookies = new Map<string, string>();

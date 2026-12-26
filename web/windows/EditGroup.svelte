@@ -17,14 +17,14 @@
   }
   function remove() {
     taska.close();
-    void taska.attempt(() => taska.change(`/api/groups/${id}/delete`, {}, () => `${before}: group deleted`));
+    void taska.attempt(before, () => taska.change(`/api/groups/${id}/delete`, {}, () => `${before}: group deleted`));
   }
 </script>
 
 <Form {save} label="Save">
   {#snippet children(wrong)}
     <Field label="Name" id="name" names={['name']} {wrong}>
-      {#snippet children(marks)}<input class="t" id="name" name="name" maxlength="40" bind:value={name} {...marks('name')} />{/snippet}
+      {#snippet children(marks)}<input class="t" id="name" name="name" bind:value={name} {...marks('name')} />{/snippet}
     </Field>
   {/snippet}
   {#snippet aside()}<button type="button" class="btn quiet start" onclick={remove}>Delete group, keep {plural(count, 'task')}</button>{/snippet}

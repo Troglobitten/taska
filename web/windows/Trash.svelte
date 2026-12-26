@@ -2,17 +2,17 @@
   import type { TrashedTask } from '../../shared/api.ts';
   import { get } from '../lib/api.ts';
   import Loading from '../lib/Loading.svelte';
-  import { plural } from '../lib/look.ts';
+  import { plural, takeFocus } from '../lib/look.ts';
   import { cardButton, taska } from '../lib/taska.svelte.ts';
 
   let sure = $state(false);
   function putBack({ id, name }: TrashedTask) {
     taska.close();
-    void taska.attempt(() => taska.change(`/api/tasks/${id}/restore`, {}, () => `${name}: put back`, () => cardButton(id)));
+    void taska.attempt(name, () => taska.change(`/api/tasks/${id}/restore`, {}, () => `${name}: put back`, () => cardButton(id)));
   }
   function empty(tasks: TrashedTask[]) {
     taska.close();
-    void taska.attempt(() => taska.change('/api/trash/empty', { ids: tasks.map(({ id }) => id) }, () => 'The trash is empty'));
+    void taska.attempt('The trash', () => taska.change('/api/trash/empty', { ids: tasks.map(({ id }) => id) }, () => 'The trash is empty'));
   }
 </script>
 
@@ -26,8 +26,8 @@
       {/each}
     </ul>
     {#if sure}
-      <p>This erases {plural(tasks.length, 'task')} and the history for good. You can't undo it.</p>
-      <div class="foot"><button class="btn quiet start" onclick={() => { sure = false; }}>Keep them</button><button class="btn go" onclick={() => empty(tasks)}>Erase for good</button></div>
+      <p {@attach takeFocus}>This erases {plural(tasks.length, 'task')} and the history for good. You can't undo it.</p>
+      <div class="foot"><button class="btn quiet start" onclick={() => { sure = false; }}>Keep them</button><button class="btn go erase" onclick={() => empty(tasks)}>Erase for good</button></div>
     {:else if tasks.length}
       <div class="foot"><button class="btn quiet start" onclick={() => { sure = true; }}>Empty the trash</button></div>
     {/if}
