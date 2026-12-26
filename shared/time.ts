@@ -51,8 +51,11 @@ export function addTo(day: number, every: number, unit: Unit): number {
 
 export const fullTime = (from: number, every: number, unit: Unit): number => addTo(from, every, unit) - from;
 
-/** How many days before its time is up a task counts as "about now": a tenth of its round, at most a week. */
-export const leadTime = (full: number): number => Math.min(7, Math.floor(full / 10));
+/**
+ * How many days before its time is up a task counts as "about now": a tenth of its round, at least a day and at most a week.
+ * What comes round in less than a week waits for the day itself, or it would be "about now" half of the time.
+ */
+export const leadTime = (full: number): number => (full < 7 ? 0 : Math.min(7, Math.max(1, Math.floor(full / 10))));
 
 export function timing(task: Counted, today: number): Timing {
   const { last, pauses } = task;

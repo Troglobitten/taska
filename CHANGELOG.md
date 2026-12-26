@@ -1,5 +1,9 @@
 # Changes
 
+## 1.0.1
+
+- Weekly tasks turn yellow and move to "About now" one day before their time, instead of on the day itself. The daily message mentions them a day earlier too. The same goes for tasks of 8 or 9 days.
+
 ## 1.0.0
 
 The first public version.

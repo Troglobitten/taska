@@ -64,11 +64,16 @@ test('time never jumps: one day later means one day less, and nothing while paus
   }
 });
 
-test('"about now" starts a tenth of the round ahead, at most a week', () => {
-  assert.deepEqual([1, 7, 9, 10, 28, 61, 90, 365, 3650].map(leadTime), [0, 0, 0, 1, 2, 6, 7, 7, 7]);
-  assert.equal(timing(task({ every: 1 }), day('2026-12-07')).state, 'later');
+test('"about now" starts a tenth of the round ahead, at least a day and at most a week', () => {
+  assert.deepEqual([7, 9, 10, 14, 28, 61, 90, 365, 3650].map(leadTime), [1, 1, 1, 1, 2, 6, 7, 7, 7]);
+  assert.equal(timing(task({ every: 1 }), day('2026-12-06')).state, 'later');
+  assert.equal(timing(task({ every: 1 }), day('2026-12-07')).state, 'now');
   assert.equal(timing(task({ every: 1 }), day('2026-12-08')).state, 'now');
   assert.equal(timing(task({ every: 1 }), day('2026-12-09')).state, 'late');
+  // Shorter than a week: on the day itself.
+  assert.deepEqual([1, 2, 6].map(leadTime), [0, 0, 0]);
+  assert.equal(timing(task({ every: 2, unit: 'd' }), day('2026-12-02')).state, 'later');
+  assert.equal(timing(task({ every: 2, unit: 'd' }), day('2026-12-03')).state, 'now');
 });
 
 test('time in words', () => {

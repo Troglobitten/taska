@@ -6,7 +6,7 @@
 2. **A new task** has no history, and Taska doesn't make one up. It remembers the day its time is up, from the slider.
 3. **Changing how often** counts again from the last time you did it. Without history the time left stays as you set it, but never more than one full round.
 4. **Once a day.** Two people pressing Done on the same day counts once.
-5. **About now** starts a little before time is up: on the day itself for a weekly task, 2 days before for a four-weekly one, and never more than a week. It is a tenth of the round.
+5. **About now** starts a little before time is up: 1 day before for a weekly task, 2 days before for a four-weekly one, and never more than a week. It is a tenth of the round, but at least a day. What comes round in less than a week waits for the day itself.
 6. **Words.** Up to 13 days in days, then weeks up to 12, then months, and years from 2 years.
 7. **Months are real months.** Something monthly that you did on 31 January is up on 28 February.
 8. **A day ends at 03:00**, so doing something at half past midnight counts for the evening before.
