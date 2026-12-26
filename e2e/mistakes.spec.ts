@@ -11,15 +11,23 @@ const startTyping = async (page: Page) => {
 
 test('tapping along while the cards move never hits the wrong card', async ({ page, taska }) => {
   const second = (await card(page, 'Water the plants').locator('[data-do]').boundingBox())!;
-  const spot = [second.x + second.width / 2, second.y + second.height / 2] as const;
   await card(page, 'Change bed sheets').locator('[data-do]').click();
-  await page.waitForTimeout(1050);
-  // Every 25 ms around the moment the cards move, as long as this still is the button that was aimed at.
-  for (let i = 0; i < 20; i++) {
-    const hit = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('[data-card]')?.querySelector('b')?.textContent ?? null, spot);
-    expect(['Water the plants', null]).toContain(hit);
-    await page.waitForTimeout(12);
-  }
+  // Looks at every frame what a tap on the second Done button would hit, until another card has taken its place.
+  const { seen, blocked } = await page.evaluate(({ x, y }) => new Promise<{ seen: (string | null)[]; blocked: number }>((resolve) => {
+    const seen: (string | null)[] = [];
+    let since = 0;
+    const look = () => {
+      const hit = document.elementFromPoint(x, y)?.closest('[data-card]')?.querySelector('b')?.textContent ?? null;
+      if (hit !== seen.at(-1)) seen.push(hit);
+      if (hit === null) since ||= performance.now();
+      if (seen.length < 3) requestAnimationFrame(look);
+      else resolve({ seen, blocked: performance.now() - since });
+    };
+    look();
+  }), { x: second.x + second.width / 2, y: second.y + second.height / 2 });
+  // First the right card, then nothing at all for a moment, and only then the new one.
+  expect(seen).toEqual(['Water the plants', null, 'Descale the kettle']);
+  expect(blocked).toBeGreaterThan(350);
   expect(taska.store.tasks().filter(({ doneToday }) => doneToday)).toHaveLength(1);
 });
 
@@ -150,7 +158,7 @@ test('a changed card stays in view', async ({ page }) => {
   await expect(card(page, 'Clean the oven').locator('.open')).toBeFocused();
   await expect(card(page, 'Clean the oven')).toBeInViewport({ ratio: 1 });
   // The header stays in view as well, and never covers the card.
-  await page.mouse.wheel(0, 5000);
+  await page.evaluate(() => scrollTo(0, 5000));
   await expect(page.getByRole('button', { name: 'Add a task' })).toBeInViewport({ ratio: 1 });
 });
 
