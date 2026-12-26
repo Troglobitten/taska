@@ -1,5 +1,5 @@
 import { backup, DatabaseSync } from 'node:sqlite';
-import { closeSync, copyFileSync, existsSync, fsyncSync, openSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, fsyncSync, openSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { Clock } from './clock.ts';
 import type { Config } from './config.ts';
@@ -79,6 +79,7 @@ export async function makeBackup(db: DatabaseSync, config: Pick<Config, 'dataDir
   const name = `taska-${stamp}-${kind}-v${schemaVersion(db)}.db`;
   await place(folder, name, (path) => backup(db, path));
   thinOut(folder);
+  clearLeftovers(folder);
 
   let secondError: string | null = null;
   if (config.backupDir) {
@@ -118,6 +119,14 @@ export function expendable(backups: Backup[]): Backup[] {
 
 function thinOut(folder: string): void {
   for (const { name } of expendable(listBackups(folder))) rmSync(join(folder, name), { force: true });
+}
+
+/** Half-written files from a backup that was cut off by a power failure. */
+function clearLeftovers(folder: string): void {
+  for (const name of readdirSync(folder)) {
+    const path = join(folder, name);
+    if (/^taska-.*\.db\.part(-journal)?$/.test(name) && Date.now() - statSync(path).mtimeMs > 3_600_000) rmSync(path, { force: true });
+  }
 }
 
 /** Finds a backup by name in either location. Never follows a path that was typed in. */

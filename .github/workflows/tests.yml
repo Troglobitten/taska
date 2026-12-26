@@ -73,4 +73,4 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Try the image the way people use it
-        run: ./scripts/try-image.sh taska:test
+        run: sh scripts/try-image.sh taska:test

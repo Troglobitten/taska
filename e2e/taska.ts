@@ -35,7 +35,7 @@ async function start({ samples, password }: Options) {
   const taska = createApp({
     db, clock, webDir: join(import.meta.dirname, '../dist'), remote: () => '127.0.0.1',
     config: { host: '127.0.0.1', port: 0, dataDir, backupDir: null, baseUrl: null, trustedProxies: [] },
-    send: async (_, message) => { if (ntfy.fails) throw new Refused(502, ntfy.fails); sent.push(message); },
+    send: async (_, message) => { if (ntfy.fails) throw new Refused(400, ntfy.fails); sent.push(message); },
   });
   await taska.runBackup('daily');
   const server = await new Promise<Server>((resolve) => { const it = serve({ fetch: taska.app.fetch, port: 0, hostname: '127.0.0.1' }, () => resolve(it as Server)); });

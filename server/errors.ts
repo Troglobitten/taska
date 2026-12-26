@@ -1,6 +1,6 @@
 /** Something the person at the screen can solve. The text is shown to them as it is. */
 export class Refused extends Error {
-  readonly status: 400 | 401 | 403 | 404 | 409 | 413 | 429 | 502;
+  readonly status: 400 | 401 | 403 | 404 | 409 | 413 | 429;
   readonly field: string | undefined;
   constructor(status: Refused['status'], message: string, field?: string) {
     super(message);

@@ -81,11 +81,11 @@ export const send: Send = async ({ server, topic, token, clickUrl }, { title, te
     const { name, cause } = error as Error & { cause?: { code?: string } };
     const reason = name === 'TimeoutError' ? 'it did not answer in time' : cause?.code === 'ENOTFOUND' ? 'that address does not exist'
       : cause?.code === 'ECONNREFUSED' ? 'nothing is listening there' : cause?.code ?? 'no connection';
-    throw new Refused(502, `Could not reach ${server}: ${reason}.`);
+    throw new Refused(400, `Could not reach ${server}: ${reason}.`);
   }
-  if (response.status >= 300 && response.status < 400) throw new Refused(502, `${server} sends visitors on to another address. Fill in that address instead.`);
-  if (response.status === 401 || response.status === 403) throw new Refused(502, 'ntfy refused it: this topic needs a (different) access token.');
-  if (response.status === 429) throw new Refused(502, 'ntfy says you have sent too many messages. Try again later.');
-  if (!response.ok) throw new Refused(502, `ntfy refused it: ${typeof answer.error === 'string' ? answer.error.slice(0, 150) : `error ${response.status}`}.`);
-  if (typeof answer.id !== 'string' || answer.event !== 'message') throw new Refused(502, `${server} answered, but not like an ntfy server.`);
+  if (response.status >= 300 && response.status < 400) throw new Refused(400, `${server} sends visitors on to another address. Fill in that address instead.`);
+  if (response.status === 401 || response.status === 403) throw new Refused(400, 'ntfy refused it: this topic needs a (different) access token.');
+  if (response.status === 429) throw new Refused(400, 'ntfy says you have sent too many messages. Try again later.');
+  if (!response.ok) throw new Refused(400, `ntfy refused it: ${typeof answer.error === 'string' ? answer.error.slice(0, 150) : `error ${response.status}`}.`);
+  if (typeof answer.id !== 'string' || answer.event !== 'message') throw new Refused(400, `${server} answered, but not like an ntfy server.`);
 };
