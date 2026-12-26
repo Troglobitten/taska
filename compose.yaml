@@ -1,6 +1,6 @@
 services:
   taska:
-    image: ghcr.io/troglobitten/taska:1
+    image: ghcr.io/troglobitten/taska-app:1
     container_name: taska
     restart: unless-stopped
     ports:
