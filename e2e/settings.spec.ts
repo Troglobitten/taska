@@ -33,6 +33,8 @@ test.describe('first start', () => {
 test('signing out and in again', async ({ page }) => {
   await settings(page, /Password and devices/);
   await dialog(page).getByRole('button', { name: 'Sign out this device' }).click();
+  // The window that is still open for a moment has "Password" in its title too.
+  await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
   await page.getByLabel('Password').fill('not the password');
   await page.getByRole('button', { name: 'Sign in' }).click();
   await expect(page.getByRole('alert')).toHaveText('That is not the password.');
